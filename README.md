@@ -51,6 +51,11 @@ Open `http://localhost:3000` in your browser.
 
 ---
 
+## Support
+If this tool helped your DSMC workflow, you can support its development here:
+
+[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-sjlee99-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/sjlee99)
+
 ## License & Disclaimer
 
 - **Software License**: See the [LICENSE](LICENSE) file for the terms governing Agora's source code.
