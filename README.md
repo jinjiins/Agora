@@ -1,28 +1,34 @@
-# SPARTA-Forge (SPARTA DSMC 2D/3D Config Builder)
+# Agora
 
-A web-based pre- and post-processing tool for SPARTA DSMC, built with Next.js (App Router + Three.js/R3F + Recharts) and a Python FastAPI backend (`pymsis` NRLMSIS 2.1 + `trimesh`).
+**Interactive Pre- & Post-Processing Studio for SPARTA DSMC**
 
-## Key Features
-1. **Built-in 2D / 3D Default Geometry Presets**
-   - Load standard DSMC shapes immediately without uploading files (2D: Circle, Rectangle, 15° Wedge, NACA 0012; 3D: Sphere, Cube, Cylinder, Cone, Re-entry Capsule) with live characteristic size scaling and `.surf` export.
-2. **2D / 3D `.surf` Auto-Detection & Visualization**
-   - 2D: Drag on the HTML5 canvas to define `create_box` and `Level 2+` refinement regions, with a split-ratio popover, $\lambda/3$ resolution check, and $y=0$ symmetry/axisymmetric line indicator.
-   - 3D: React Three Fiber viewport with `TransformControls` (Translate/Scale) and `ISO / XY / XZ / YZ` orthographic camera presets.
-3. **STL → SPARTA 3D `.surf` Conversion**
-   - Upload ASCII/Binary `.stl` files, convert CAD units (`mm`, `cm`, `inch`, `m`) to meters (`m`), and download the generated `.surf` file.
-4. **Geometry Validation & Transforms**
-   - Surface normal visualization, 2D/3D watertight (open boundary/edge) detection, and `invert`, rotation, and scale options.
-5. **Domain Boundaries (Box UI) & 2D Symmetry / Axisymmetric Modes**
-   - Configure `X-`, `X+`, `Y-`, `Y+` (3D: `Z-`, `Z+`) boundary conditions (`o`, `r`, `p`, `s`, `a`) with automatic periodic pair synchronization.
-   - Selecting 2D Axisymmetric (`a`) automatically locks `ymin = 0.0` and adds `global weight cell radius`.
-6. **Wall Collision Models (`surf_collide`)**
-   - Support for `diffuse`, `cll`, `specular`, and `vanish` models with wall temperature and accommodation coefficients.
-7. **Atmosphere Models (NRLMSIS & US 1976) & Optimal `fnum` Estimation**
-   - Unified Atmosphere panel supporting `pymsis` (NRLMSIS 2.1 / 2.0 / 00) and `ussa1976` (U.S. Standard Atmosphere 1976), with a `0–500 km` altitude slider (`0–1000 km` numeric input).
-   - Real-time temperature, density, number density, mean molar mass, and species **Mole % / Mass %** readout with species filtering and mole-fraction renormalization.
-   - Latitude/longitude, UTC time, and solar activity presets (Min/Mod/Max) for NRLMSIS models, plus three `fnum` modes (`global weight cell volume`, `uniform_finest`, `budget_limited`) with estimated particle count and RAM usage.
-8. **`log.sparta` Convergence Dashboard**
-   - Upload log files to plot `Np`, `Ncoll`, and other columns against `Step`, with steady-state estimation based on the coefficient of variation (CV%) over the final 20%.
+Agora is a web-based workbench that takes the guesswork out of setting up and calibrating [SPARTA](https://sparta.github.io/) Direct Simulation Monte Carlo (DSMC) simulations. Instead of manually tuning grids, `fnum`, timestep, and iteration counts from scratch, Agora derives physically consistent defaults from your geometry, altitude, and flow conditions—and closes the loop by diagnosing your actual `log.sparta` and `flow.*.dat` outputs.
+
+---
+
+## Key Capabilities
+
+### 1. Geometry & Surface Preparation (2D / 3D)
+- **Built-in Canonical Presets**: Start immediately with 2D (`Circle`, `Rectangle`, `15° Wedge`, `NACA 0012`) or 3D (`Sphere`, `Cube`, `Cylinder`, `Cone`, `Re-entry Capsule`) geometries with live characteristic scaling and `.surf` export.
+- **CAD Import (`.stl` → `.surf`)**: Upload ASCII or Binary `.stl` meshes, convert units (`mm`, `cm`, `inch`, `m`) to meters via `trimesh`, and export SPARTA-ready `.surf` files.
+- **Geometry Validation & Transforms**: Inspect surface normals, detect open points/edges (watertight check), and apply `invert`, rotation, and scaling.
+
+### 2. Physics-Aware Domain & Adaptive Grid Builder
+- **Auto Domain Box (2D / 3D)**: Automatically sizes `create_box` around transformed geometries based on freestream speed ratio ($S = V_\infty / c_{\mathrm{mp}}$) and Knudsen/mean-free-path ($K_n, \lambda$) shock-broadening margins.
+- **Multi-Level Grid Refinement**: Drag on the 2D canvas or adjust boxes in the 3D React Three Fiber viewport (`ISO / XY / XZ / YZ` presets + `TransformControls`), with live $\Delta x / (\lambda/3)$ resolution checks.
+- **Boundaries & Wall Models**: Configure `o / r / p / s / a` boundaries (including 2D axisymmetric `y = 0` locking and `global weight cell radius`) and `diffuse`, `cll`, `specular`, or `vanish` surface collision models.
+
+### 3. Atmosphere Modeling & Automatic Parameter Sizing
+- **NRLMSIS & US 1976**: Compute temperature, density, number density, mean molar mass, and species **Mole % / Mass %** from `0–1000 km` using `pymsis` (NRLMSIS 2.1 / 2.0 / 00) or `ussa1976`, with species filtering and mole-fraction renormalization.
+- **Optimal `fnum` & Memory Estimation**: Choose `global weight cell volume`, `uniform_finest`, or `budget_limited` modes with real-time particle count and RAM estimates.
+- **Zero-Guesswork Run & Sampling Steps (`Auto | Manual`)**: Automatically computes `Transient Steps` (flow-through time & regime), `Sample Every` (cell-transit / collision decorrelation), `Sample Steps` (statistical scatter coupled with `fnum`), and `Stats Interval`, with `Manual` override and live diagnostics.
+
+### 4. Closed-Loop Post-Run Feedback (`log.sparta` + `flow.*.dat`)
+- **Convergence & Collision Diagnostics**: Upload `log.sparta` (alongside your active Tab 1 config or an uploaded `in.sparta`) to detect actual `Np`/`Ncoll` steady-state plateau steps, average PPC, and per-step collision rates.
+- **Local Cell Inspection**: Optionally upload `flow.*.dat` to check cell-by-cell $\Delta x / \lambda_{\text{local}}$ in compressed shock layers and low-PPC wake regions.
+- **1-Click Calibration**: Apply recommended `Transient / Sample / Stats` steps, `Target PPC` / `weight_volume` adjustments, or hotspot 2× refinement boxes directly back to Tab 1—plus copyable SPARTA `fix adapt` snippets.
+
+---
 
 ## Getting Started
 
@@ -43,8 +49,12 @@ npm run dev
 
 Open `http://localhost:3000` in your browser.
 
-## License & Disclaimer
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+---
 
-- **Disclaimer:** This is an unofficial, independent pre/post-processing tool and is not affiliated with or endorsed by Sandia National Laboratories (developers of SPARTA DSMC).
-- **Acknowledgments:** Atmospheric properties are computed using [pymsis](https://github.com/SWxTREC/pymsis) (NRLMSIS 2.1/2.0/00) and [ussa1976](https://github.com/rayference/ussa1976) (U.S. Standard Atmosphere 1976), and 3D mesh processing uses [trimesh](https://github.com/mikedh/trimesh).
+## License & Disclaimer
+
+- **Software License**: See the [LICENSE](LICENSE) file for the terms governing Agora's source code.
+- **Third-Party Models & Acknowledgments**:
+  - Atmospheric properties use [pymsis](https://github.com/SWxTREC/pymsis) (MIT wrapper; underlying **NRLMSIS 2.0/2.1** models are subject to U.S. Naval Research Laboratory academic/non-commercial license terms unless a commercial agreement is obtained from NRL) and [ussa1976](https://github.com/rayference/ussa1976) (MIT).
+  - 3D mesh processing uses [trimesh](https://github.com/mikedh/trimesh).
+- **Disclaimer**: Agora is an independent pre/post-processing tool and is not affiliated with or endorsed by Sandia National Laboratories (developers of SPARTA DSMC).
