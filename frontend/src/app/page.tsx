@@ -739,6 +739,31 @@ export default function HomePage() {
               </button>
             </div>
           )}
+          <a
+            href={process.env.NEXT_PUBLIC_BMC_URL || "https://buymeacoffee.com/sjlee99"}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Support Agora on Buy Me a Coffee"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-300/90 hover:bg-amber-300 border border-amber-400/80 text-slate-900 text-[11px] font-semibold whitespace-nowrap transition-colors shadow-sm"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="w-3.5 h-3.5 shrink-0"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M17 8h1a4 4 0 1 1 0 8h-1" />
+              <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" />
+              <line x1="6" x2="6" y1="2" y2="4" />
+              <line x1="10" x2="10" y1="2" y2="4" />
+              <line x1="14" x2="14" y1="2" y2="4" />
+            </svg>
+            <span className="hidden sm:inline">Buy me a coffee</span>
+          </a>
         </div>
       </header>
 
