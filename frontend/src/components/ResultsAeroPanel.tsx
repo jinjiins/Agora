@@ -158,6 +158,7 @@ export default function ResultsAeroPanel({ freestream }: Props) {
       ? Math.PI * Math.pow(freestream.charLengthM / 2, 2)
       : freestream.charLengthM,
     refLength: freestream.charLengthM,
+    refSpan: freestream.charLengthM,
     momentOrigin: [0, 0, 0],
     forceIsPerArea: false,
     symmetryFactor: 1,
@@ -206,6 +207,7 @@ export default function ResultsAeroPanel({ freestream }: Props) {
       ...tempInputs,
       refArea: Number(previewSummary.autoRefAreaFrontal.toPrecision(5)),
       refLength: Number(previewSummary.autoRefLength.toPrecision(5)),
+      refSpan: Number(previewSummary.autoRefSpan.toPrecision(5)),
     });
   };
 
@@ -217,19 +219,23 @@ export default function ResultsAeroPanel({ freestream }: Props) {
     reader.readAsText(file);
   };
 
-  const handleLoadSample = () => {
+  const handleLoadSample = (sampleDim?: Dimension) => {
+    const useDim = sampleDim ?? inputs.dim;
+    const useAxisym = useDim === 2 && inputs.isAxisym;
     const sampleText = generateSampleSurfDump({
-      dim: 2,
-      isAxisym: freestream.isAxisym,
+      dim: useDim,
+      isAxisym: useAxisym,
       rhoKgM3: freestream.rhoKgM3,
       velocityMs: freestream.velocityMs,
       radiusM: Math.max(freestream.charLengthM / 2, 0.1),
     });
-    loadDumpText(
-      sampleText,
-      freestream.isAxisym ? "sample_axisym_surf.2000.dat" : "sample_cyl_surf.2000.dat",
-      freestream.isAxisym
-    );
+    const name =
+      useDim === 3
+        ? "sample_3d_sphere_surf.2000.dat"
+        : useAxisym
+          ? "sample_axisym_surf.2000.dat"
+          : "sample_cyl_surf.2000.dat";
+    loadDumpText(sampleText, name, useAxisym);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
@@ -330,18 +336,25 @@ export default function ResultsAeroPanel({ freestream }: Props) {
           <div className="flex gap-1.5">
             <button
               type="button"
-              onClick={handleLoadSample}
+              onClick={() => handleLoadSample(2)}
               className="flex-1 py-1.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium text-[11px]"
             >
-              Load Sample File
+              2D Sample
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLoadSample(3)}
+              className="flex-1 py-1.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium text-[11px]"
+            >
+              3D Sample
             </button>
             {summary && (
               <button
                 type="button"
                 onClick={handleExportCsv}
-                className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium text-[11px]"
+                className="px-2.5 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium text-[11px]"
               >
-                Export CSV
+                CSV
               </button>
             )}
           </div>
@@ -539,7 +552,45 @@ export default function ResultsAeroPanel({ freestream }: Props) {
                 className="w-full border border-slate-200 rounded p-1 mt-0.5 font-mono text-[11px]"
               />
             </label>
-            <label>
+            {inputs.dim === 3 ? (
+              <label>
+                <span className="text-slate-600">Ref Span b_ref (m)</span>
+                <input
+                  type="number"
+                  step="any"
+                  min={1e-9}
+                  value={inputs.refSpan}
+                  onChange={(e) =>
+                    setInputs((prev) => ({
+                      ...prev,
+                      refSpan: Math.max(1e-9, Number(e.target.value) || 1e-9),
+                    }))
+                  }
+                  className="w-full border border-slate-200 rounded p-1 mt-0.5 font-mono text-[11px]"
+                />
+              </label>
+            ) : (
+              <label>
+                <span className="text-slate-600">Symmetry Factor</span>
+                <select
+                  value={inputs.symmetryFactor}
+                  onChange={(e) =>
+                    setInputs((prev) => ({
+                      ...prev,
+                      symmetryFactor: Number(e.target.value) as 1 | 2,
+                    }))
+                  }
+                  className="w-full border border-slate-200 rounded p-1 mt-0.5 bg-white text-[11px]"
+                >
+                  <option value={1}>1× (Full / Axisym)</option>
+                  <option value={2}>2× (Half-Symmetry)</option>
+                </select>
+              </label>
+            )}
+          </div>
+
+          {inputs.dim === 3 && (
+            <label className="block">
               <span className="text-slate-600">Symmetry Factor</span>
               <select
                 value={inputs.symmetryFactor}
@@ -551,10 +602,67 @@ export default function ResultsAeroPanel({ freestream }: Props) {
                 }
                 className="w-full border border-slate-200 rounded p-1 mt-0.5 bg-white text-[11px]"
               >
-                <option value={1}>1× (Full / Axisym)</option>
+                <option value={1}>1× (Full)</option>
                 <option value={2}>2× (Half-Symmetry)</option>
               </select>
             </label>
+          )}
+
+          {/* Moment Reference Center (CG) */}
+          <div className="pt-1.5 border-t border-slate-100 space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-600 font-medium">Moment Reference / CG (m)</span>
+              <div className="flex gap-1.5">
+                {summary && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInputs((prev) => ({
+                        ...prev,
+                        momentOrigin: [
+                          Number(summary.centroid[0].toFixed(4)),
+                          Number(summary.centroid[1].toFixed(4)),
+                          Number(summary.centroid[2].toFixed(4)),
+                        ],
+                      }))
+                    }
+                    className="text-[10px] font-semibold text-blue-600 hover:underline"
+                  >
+                    Centroid
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setInputs((prev) => ({ ...prev, momentOrigin: [0, 0, 0] }))}
+                  className="text-[10px] font-medium text-slate-500 hover:underline"
+                >
+                  Origin
+                </button>
+              </div>
+            </div>
+            <div className={`grid ${inputs.dim === 3 ? "grid-cols-3" : "grid-cols-2"} gap-1.5`}>
+              {(inputs.dim === 3 ? ([0, 1, 2] as const) : ([0, 1] as const)).map((axisIdx) => (
+                <label key={axisIdx}>
+                  <span className="text-[10px] text-slate-500">
+                    {axisIdx === 0 ? "x₀" : axisIdx === 1 ? "y₀" : "z₀"}
+                  </span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    value={inputs.momentOrigin[axisIdx]}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) || 0;
+                      setInputs((prev) => {
+                        const nextOrigin: [number, number, number] = [...prev.momentOrigin];
+                        nextOrigin[axisIdx] = val;
+                        return { ...prev, momentOrigin: nextOrigin };
+                      });
+                    }}
+                    className="w-full border border-slate-200 rounded p-1 mt-0.5 font-mono text-[11px]"
+                  />
+                </label>
+              ))}
+            </div>
           </div>
 
           <label className="flex items-center gap-1.5 pt-0.5 cursor-pointer text-[11px] text-slate-700">
@@ -613,10 +721,17 @@ export default function ResultsAeroPanel({ freestream }: Props) {
                 </button>
                 <button
                   type="button"
-                  onClick={handleLoadSample}
-                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                  onClick={() => handleLoadSample(2)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
                 >
-                  Try Sample Data
+                  2D Sample
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleLoadSample(3)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                >
+                  3D Sample
                 </button>
               </div>
             </div>
@@ -799,11 +914,63 @@ export default function ResultsAeroPanel({ freestream }: Props) {
               </div>
             </div>
 
-            {/* Integrated Forces Breakdown Table */}
-            <div className="p-4 bg-white border border-slate-200 rounded-lg shadow-sm space-y-2">
-              <div className="text-xs font-semibold text-slate-800">
-                Integrated Force &amp; Moment Summary
+            {/* 6-DOF Forces & Moments Breakdown */}
+            <div className="p-4 bg-white border border-slate-200 rounded-lg shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-800">
+                  6-DOF Forces &amp; Moments{" "}
+                  <span className="font-normal text-slate-500">
+                    (about CG [{inputs.momentOrigin.map((v) => v.toFixed(3)).join(", ")}] m)
+                  </span>
+                </div>
+                <span className="text-[10px] text-slate-500 font-mono">
+                  Frame: +X flow · +Y up · +Z span (Roll=Mx, Yaw=My, Pitch=Mz)
+                </span>
               </div>
+
+              {/* Roll / Pitch / Yaw Moment Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 tabular-nums">
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200/80">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-slate-600">Roll Moment (M_x)</span>
+                    <span className="text-[10px] font-mono text-slate-500">about X</span>
+                  </div>
+                  <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                    C_Mx = {summary.cmRoll.toFixed(4)}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500">
+                    M_x = {fmtSci(summary.rollMomentNm, 4)} N·m
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-md bg-blue-50/50 border border-blue-200/80">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-blue-900">Pitch Moment (M_z)</span>
+                    <span className="text-[10px] font-mono text-blue-700">about Z</span>
+                  </div>
+                  <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                    C_Mz = {summary.cmPitch.toFixed(4)}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-600">
+                    M_z = {fmtSci(summary.pitchMomentNm, 4)} N·m
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200/80">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-slate-600">Yaw Moment (M_y)</span>
+                    <span className="text-[10px] font-mono text-slate-500">about Y</span>
+                  </div>
+                  <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                    C_My = {summary.cmYaw.toFixed(4)}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500">
+                    M_y = {fmtSci(summary.yawMomentNm, 4)} N·m
+                  </div>
+                </div>
+              </div>
+
+              {/* Raw Force Components & Stanton */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
                 <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
                   <div className="text-[10px] font-sans text-slate-500">Total F_x</div>
@@ -814,16 +981,18 @@ export default function ResultsAeroPanel({ freestream }: Props) {
                   <div className="font-semibold text-slate-900">{fmtSci(summary.fyTotal, 4)} N</div>
                 </div>
                 <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
-                  <div className="text-[10px] font-sans text-slate-500">Pitch Moment M_z</div>
-                  <div className="font-semibold text-slate-900">{fmtSci(summary.pitchMomentNm, 4)} N·m</div>
+                  <div className="text-[10px] font-sans text-slate-500">
+                    Side Force F_z (C_Y = {summary.cy.toFixed(4)})
+                  </div>
+                  <div className="font-semibold text-slate-900">{fmtSci(summary.fzTotal, 4)} N</div>
                 </div>
                 <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
                   <div className="text-[10px] font-sans text-slate-500">Peak Stanton (St)</div>
                   <div className="font-semibold text-slate-900">{fmtSci(summary.peakStanton, 3)}</div>
                 </div>
               </div>
-              <p className="text-[11px] text-slate-500 pt-1">
-                Tip: For hypersonic spheres/cylinders, free-molecular C_D ≈ 2.0–2.2 and continuum Modified-Newtonian C_D ≈ 0.9–1.3. Verify your <code>S_ref</code> and symmetry factor match the simulated geometry.
+              <p className="text-[11px] text-slate-500 pt-0.5">
+                Tip: Moments are integrated as <code>Σ (r − r_CG) × F</code>. In 2D, Roll (M_x) and Yaw (M_y) are 0 and Pitch (M_z) is active. Adjust CG (x₀, y₀, z₀) on the left to evaluate pitching/directional stability.
               </p>
             </div>
           </>

@@ -31,6 +31,7 @@ export interface AeroInputs {
   aoaDeg: number;
   refArea: number;
   refLength: number;
+  refSpan: number;
   momentOrigin: [number, number, number];
   forceIsPerArea: boolean;
   symmetryFactor: 1 | 2;
@@ -46,6 +47,9 @@ export interface SurfElementMetrics {
   fx: number;
   fy: number;
   fz: number;
+  mx: number;
+  my: number;
+  mz: number;
   press: number | null;
   cp: number | null;
   heatFlux: number | null;
@@ -60,10 +64,17 @@ export interface AeroSummary {
   fzTotal: number;
   dragN: number;
   liftN: number;
-  pitchMomentNm: number;
+  sideN: number;
+  rollMomentNm: number;  // Mx (about X-axis)
+  yawMomentNm: number;   // My (about Y-axis, vertical)
+  pitchMomentNm: number; // Mz (about Z-axis, spanwise)
   cd: number;
   cl: number;
-  cm: number;
+  cy: number;
+  cmRoll: number;  // C_Mx = Mx / (q * S * b_ref)
+  cmYaw: number;   // C_My = My / (q * S * b_ref)
+  cmPitch: number; // C_Mz = Mz / (q * S * L_ref)
+  cm: number;      // Alias for cmPitch
   lOverD: number | null;
   peakPressPa: number | null;
   peakCp: number | null;
@@ -73,6 +84,7 @@ export interface AeroSummary {
   totalWettedArea: number;
   totalHits: number | null;
   elementCount: number;
+  centroid: [number, number, number];
   bounds: {
     xmin: number;
     xmax: number;
@@ -85,6 +97,7 @@ export interface AeroSummary {
   autoRefAreaAxisym: number;
   autoRefAreaChord: number;
   autoRefLength: number;
+  autoRefSpan: number;
   elements: SurfElementMetrics[];
 }
 
@@ -388,14 +401,19 @@ export function computeAeroSummary(
   let fxSum = 0;
   let fySum = 0;
   let fzSum = 0;
+  let mxSum = 0;
+  let mySum = 0;
   let mzSum = 0;
   let totalWettedArea = 0;
+  let areaCxSum = 0;
+  let areaCySum = 0;
+  let areaCzSum = 0;
   let peakPressPa: number | null = null;
   let peakHeatWm2: number | null = null;
   let totalHeatW: number | null = null;
   let totalHits: number | null = null;
 
-  const [ox, oy] = inputs.momentOrigin;
+  const [ox, oy, oz] = inputs.momentOrigin;
 
   const elements: SurfElementMetrics[] = rawElems.map(({ row, id, cx, cy, cz, area }) => {
     const rawFx = mapping.fxCol !== null ? row[mapping.fxCol] : 0;
@@ -407,11 +425,25 @@ export function computeAeroSummary(
     const fy = rawFy * mult;
     const fz = rawFz * mult;
 
+    // 3D moment vector r x F about momentOrigin (ox, oy, oz)
+    // Frame: +X streamwise, +Y up, +Z spanwise -> Roll=Mx, Yaw=My, Pitch=Mz
+    const rx = cx - ox;
+    const ry = cy - oy;
+    const rz = cz - oz;
+    const mx = ry * fz - rz * fy;
+    const my = rz * fx - rx * fz;
+    const mz = rx * fy - ry * fx;
+
     fxSum += fx;
     fySum += fy;
     fzSum += fz;
-    mzSum += (cx - ox) * fy - (cy - oy) * fx;
+    mxSum += mx;
+    mySum += my;
+    mzSum += mz;
     totalWettedArea += area;
+    areaCxSum += cx * area;
+    areaCySum += cy * area;
+    areaCzSum += cz * area;
 
     const press = mapping.pressCol !== null ? row[mapping.pressCol] : null;
     const cp = press !== null ? press / qInf : null;
@@ -444,6 +476,9 @@ export function computeAeroSummary(
       fx,
       fy,
       fz,
+      mx,
+      my,
+      mz,
       press,
       cp,
       heatFlux,
@@ -464,7 +499,11 @@ export function computeAeroSummary(
 
   const dragN = fxTotal * cosA + fyTotal * sinA;
   const liftN = -fxTotal * sinA + fyTotal * cosA;
-  const pitchMomentNm = mzSum * sym;
+  const sideN = fzTotal;
+
+  const rollMomentNm = mxSum * sym;
+  const yawMomentNm = mySum * sym;
+  const pitchMomentNm = mzSum * (sym === 2 && Math.abs(inputs.aoaDeg) < 1e-6 ? 0 : sym);
 
   const dx = Math.max(xmax - xmin, 1e-9);
   const dy = Math.max(ymax - ymin, 1e-9);
@@ -480,14 +519,26 @@ export function computeAeroSummary(
         : dy * sym;
   const autoRefAreaChord = dx;
   const autoRefLength = dx;
+  const autoRefSpan = inputs.dim === 3 ? dz : dx;
 
   const sRef = Math.max(inputs.refArea, 1e-12);
   const lRef = Math.max(inputs.refLength, 1e-12);
+  const bRef = Math.max(inputs.refSpan || inputs.refLength, 1e-12);
 
   const cd = dragN / (qInf * sRef);
   const cl = liftN / (qInf * sRef);
-  const cm = pitchMomentNm / (qInf * sRef * lRef);
+  const cy = sideN / (qInf * sRef);
+  const cmRoll = rollMomentNm / (qInf * sRef * bRef);
+  const cmYaw = yawMomentNm / (qInf * sRef * bRef);
+  const cmPitch = pitchMomentNm / (qInf * sRef * lRef);
   const lOverD = Math.abs(cd) > 1e-9 ? cl / cd : null;
+
+  const safeArea = Math.max(totalWettedArea, 1e-18);
+  const centroid: [number, number, number] = [
+    areaCxSum / safeArea,
+    areaCySum / safeArea,
+    areaCzSum / safeArea,
+  ];
 
   return {
     qInf,
@@ -496,10 +547,17 @@ export function computeAeroSummary(
     fzTotal,
     dragN,
     liftN,
+    sideN,
+    rollMomentNm,
+    yawMomentNm,
     pitchMomentNm,
     cd,
     cl,
-    cm,
+    cy,
+    cmRoll,
+    cmYaw,
+    cmPitch,
+    cm: cmPitch,
     lOverD,
     peakPressPa,
     peakCp: peakPressPa !== null ? peakPressPa / qInf : null,
@@ -509,19 +567,21 @@ export function computeAeroSummary(
     totalWettedArea: totalWettedArea * sym,
     totalHits: totalHits !== null ? totalHits * sym : null,
     elementCount: elements.length,
+    centroid,
     bounds: { xmin, xmax, ymin, ymax, zmin, zmax },
     autoRefAreaFrontal,
     autoRefAreaAxisym,
     autoRefAreaChord,
     autoRefLength,
+    autoRefSpan,
     elements,
   };
 }
 
 /**
  * Generates a physically plausible synthetic SPARTA `dump surf` file
- * (Modified Newtonian + hypersonic stagnation heat flux on a cylinder/hemisphere)
- * so users can preview the Results & Aero tab immediately.
+ * (Modified Newtonian + hypersonic stagnation heat flux on a 2D cylinder/hemisphere
+ * or 3D sphere at slight AoA) so users can preview 6-DOF forces & moments immediately.
  */
 export function generateSampleSurfDump(params: {
   dim: Dimension;
@@ -530,10 +590,97 @@ export function generateSampleSurfDump(params: {
   velocityMs: number;
   radiusM?: number;
 }): string {
-  const { isAxisym, rhoKgM3, velocityMs, radiusM = 0.5 } = params;
-  const nSeg = isAxisym ? 32 : 64;
+  const { dim, isAxisym, rhoKgM3, velocityMs, radiusM = 0.5 } = params;
   const qInf = 0.5 * rhoKgM3 * velocityMs * velocityMs;
   const qStag = 0.42 * 0.5 * rhoKgM3 * Math.pow(velocityMs, 3);
+
+  if (dim === 3) {
+    // 3D UV-sphere triangles with slight pitch flow offset (5 deg) so Lift & Pitch/Roll/Yaw are exercised
+    const nLat = 12;
+    const nLon = 24;
+    const aoaRad = (5 * Math.PI) / 180;
+    const vxDir = Math.cos(aoaRad);
+    const vyDir = Math.sin(aoaRad);
+    const rows: string[] = [];
+    let elemId = 1;
+
+    const pt = (phi: number, lam: number): [number, number, number] => [
+      -radiusM * Math.cos(phi),
+      radiusM * Math.sin(phi) * Math.cos(lam),
+      radiusM * Math.sin(phi) * Math.sin(lam),
+    ];
+
+    const pushTri = (
+      a: [number, number, number],
+      b: [number, number, number],
+      c: [number, number, number]
+    ) => {
+      const cx = (a[0] + b[0] + c[0]) / 3;
+      const cy = (a[1] + b[1] + c[1]) / 3;
+      const cz = (a[2] + b[2] + c[2]) / 3;
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      const nxRaw = e1y * e2z - e1z * e2y;
+      const nyRaw = e1z * e2x - e1x * e2z;
+      const nzRaw = e1x * e2y - e1y * e2x;
+      const area = 0.5 * Math.hypot(nxRaw, nyRaw, nzRaw);
+      if (area < 1e-10) return;
+
+      // Outward unit normal for sphere centered at origin
+      const rNorm = Math.hypot(cx, cy, cz) || 1;
+      const nx = cx / rNorm;
+      const ny = cy / rNorm;
+      const nz = cz / rNorm;
+
+      // Cosine of angle between incoming flow (-vxDir, -vyDir, 0) and outward normal
+      const cosImpact = Math.max(0, -(nx * vxDir + ny * vyDir));
+      const press = qInf * (1.84 * cosImpact * cosImpact + 0.04);
+      // Force on surface points inward (-n) for pressure + slight streamwise shear
+      const fx = (-press * nx + qInf * 0.14 * cosImpact * vxDir) * area;
+      const fy = (-press * ny + qInf * 0.14 * cosImpact * vyDir) * area;
+      const fz = -press * nz * area;
+      const heat = qStag * (Math.pow(cosImpact, 1.35) + 0.02);
+      const hits = Math.round(40 + 300 * cosImpact);
+
+      rows.push(
+        `${elemId++} ${a[0].toFixed(5)} ${a[1].toFixed(5)} ${a[2].toFixed(5)} ` +
+          `${b[0].toFixed(5)} ${b[1].toFixed(5)} ${b[2].toFixed(5)} ` +
+          `${c[0].toFixed(5)} ${c[1].toFixed(5)} ${c[2].toFixed(5)} ` +
+          `${hits} ${press.toExponential(5)} ${fx.toExponential(5)} ${fy.toExponential(5)} ${fz.toExponential(5)} ${heat.toExponential(5)}`
+      );
+    };
+
+    for (let i = 0; i < nLat; i++) {
+      const p1 = (Math.PI * i) / nLat;
+      const p2 = (Math.PI * (i + 1)) / nLat;
+      for (let j = 0; j < nLon; j++) {
+        const l1 = (2 * Math.PI * j) / nLon;
+        const l2 = (2 * Math.PI * (j + 1)) / nLon;
+        const a = pt(p1, l1);
+        const b = pt(p2, l1);
+        const c = pt(p2, l2);
+        const d = pt(p1, l2);
+        if (i > 0) pushTri(a, b, d);
+        if (i < nLat - 1) pushTri(b, c, d);
+      }
+    }
+
+    return [
+      "ITEM: TIMESTEP",
+      "2000",
+      "ITEM: NUMBER OF SURFS",
+      String(rows.length),
+      "ITEM: BOX BOUNDS oo oo oo",
+      "-2.0 3.0",
+      "-2.0 2.0",
+      "-2.0 2.0",
+      "ITEM: SURFS id v1x v1y v1z v2x v2y v2z v3x v3y v3z f_fsurf[1] f_fsurf[2] f_fsurf[3] f_fsurf[4] f_fsurf[5] f_fsurf[6]",
+      ...rows,
+      "",
+    ].join("\n");
+  }
+
+  const nSeg = isAxisym ? 32 : 64;
   const lines: string[] = [
     "ITEM: TIMESTEP",
     "2000",
@@ -553,20 +700,17 @@ export function generateSampleSurfDump(params: {
   for (let i = 0; i < nSeg; i++) {
     const a1 = startAngle + i * dTheta;
     const a2 = startAngle + (i + 1) * dTheta;
-    // Angle measured from -X stagnation point
     const x1 = -radiusM * Math.cos(a1);
     const y1 = radiusM * Math.sin(a1);
     const x2 = -radiusM * Math.cos(a2);
     const y2 = radiusM * Math.sin(a2);
-    const cx = 0.5 * (x1 + x2);
     const cy = 0.5 * (y1 + y2);
     const segLen = Math.hypot(x2 - x1, y2 - y1);
     const area = isAxisym ? 2 * Math.PI * Math.abs(cy) * segLen : segLen;
 
     const am = 0.5 * (a1 + a2);
-    const cosImpact = Math.max(0, Math.cos(am)); // >0 on windward side
+    const cosImpact = Math.max(0, Math.cos(am));
     const sinImpact = Math.sin(am);
-    // Slight realistic shear + modified Newtonian Cp_max ≈ 1.84
     const press = qInf * (1.84 * cosImpact * cosImpact + 0.04);
     const tau = qInf * 0.18 * cosImpact * Math.abs(sinImpact);
     const fx = (press * cosImpact + tau * Math.abs(sinImpact)) * area;
@@ -584,7 +728,12 @@ export function generateSampleSurfDump(params: {
 }
 
 export function exportSurfMetricsCsv(summary: AeroSummary): string {
-  const header = "id,cx,cy,cz,theta_deg,area,press_Pa,Cp,heat_flux_W_m2,Stanton,fx_N,fy_N,fz_N,hits";
+  const meta = [
+    `# CD=${summary.cd.toFixed(6)} CL=${summary.cl.toFixed(6)} CY=${summary.cy.toFixed(6)}`,
+    `# CM_roll(Mx)=${summary.cmRoll.toFixed(6)} CM_yaw(My)=${summary.cmYaw.toFixed(6)} CM_pitch(Mz)=${summary.cmPitch.toFixed(6)}`,
+  ];
+  const header =
+    "id,cx,cy,cz,theta_deg,area,press_Pa,Cp,heat_flux_W_m2,Stanton,fx_N,fy_N,fz_N,mx_Nm,my_Nm,mz_Nm,hits";
   const rows = summary.elements.map((e) =>
     [
       e.id,
@@ -600,8 +749,11 @@ export function exportSurfMetricsCsv(summary: AeroSummary): string {
       e.fx.toExponential(5),
       e.fy.toExponential(5),
       e.fz.toExponential(5),
+      e.mx.toExponential(5),
+      e.my.toExponential(5),
+      e.mz.toExponential(5),
       e.hits !== null ? e.hits.toFixed(2) : "",
     ].join(",")
   );
-  return [header, ...rows].join("\n") + "\n";
+  return [...meta, header, ...rows].join("\n") + "\n";
 }
