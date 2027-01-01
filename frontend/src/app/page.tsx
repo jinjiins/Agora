@@ -10,6 +10,7 @@ import WallConditionPanel from "@/components/WallConditionPanel";
 import BoundaryBoxPanel from "@/components/BoundaryBoxPanel";
 import SimControlPanel from "@/components/SimControlPanel";
 import SpartaScriptViewer from "@/components/SpartaScriptViewer";
+import ResultsAeroPanel from "@/components/ResultsAeroPanel";
 import LogDashboard from "@/components/LogDashboard";
 import {
   DEFAULT_GEOMETRIES,
@@ -68,7 +69,7 @@ function constrainBox(box: BoxRegion, axisym: boolean, dim: Dimension): BoxRegio
 }
 
 export default function HomePage() {
-  const [activeTab, setActiveTab] = useState<"config" | "log">("config");
+  const [activeTab, setActiveTab] = useState<"config" | "log" | "results">("config");
   const [showLeftPanel, setShowLeftPanel] = useState(true);
   const [showRightPanel, setShowRightPanel] = useState(true);
   const [toolMode, setToolMode] = useState<CanvasToolMode>("draw");
@@ -672,7 +673,7 @@ export default function HomePage() {
                   : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               }`}
             >
-              1. Config &amp; Grid Builder
+              1. Config &amp; Grid
             </button>
             <button
               type="button"
@@ -683,7 +684,18 @@ export default function HomePage() {
                   : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               }`}
             >
-              2. Post-Run Feedback &amp; Log
+              2. Log Diagnostics
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("results")}
+              className={`px-3 py-1 rounded text-xs font-semibold whitespace-nowrap ${
+                activeTab === "results"
+                  ? "bg-blue-600 text-white"
+                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+            >
+              3. Results &amp; Aero
             </button>
           </div>
         </div>
@@ -789,6 +801,19 @@ export default function HomePage() {
           <LogDashboard
             currentConfig={currentDiagnosticConfig}
             onApplyFeedback={handleApplyFeedback}
+          />
+        </div>
+      ) : activeTab === "results" ? (
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <ResultsAeroPanel
+            freestream={{
+              dim,
+              isAxisym,
+              rhoKgM3: effectiveAtmo.rho_kg_m3,
+              velocityMs,
+              aoaDeg: transform.rotateDeg,
+              charLengthM: presetSizeM,
+            }}
           />
         </div>
       ) : (

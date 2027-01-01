@@ -4,6 +4,8 @@
 
 Agora is a web-based workbench that takes the guesswork out of setting up and calibrating [SPARTA](https://sparta.github.io/) Direct Simulation Monte Carlo (DSMC) simulations. Instead of manually tuning grids, `fnum`, timestep, and iteration counts from scratch, Agora derives physically consistent defaults from your geometry, altitude, and flow conditions—and closes the loop by diagnosing your actual `log.sparta` and `flow.*.dat` outputs.
 
+- **Client-Side & Zero Data Retention**: Your geometries (`.surf`), grid setups, and `in.sparta` scripts are processed locally in your browser—nothing is saved to a server or database. Optional backend calls (`.stl` conversion, NRLMSIS/US 1976, or server-side log parsing) run in memory only and discard data immediately after the response.
+
 ---
 
 ## Key Capabilities
