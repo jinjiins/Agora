@@ -1,4 +1,4 @@
-# SPARTA-Forge (SPARTA DSMC 2D/3D Config Builder)
+# Agora (SPARTA DSMC 2D/3D Config Builder)
 
 A web-based pre- and post-processing tool for SPARTA DSMC, built with Next.js (App Router + Three.js/R3F + Recharts) and a Python FastAPI backend (`pymsis` NRLMSIS 2.1 + `trimesh`).
 
