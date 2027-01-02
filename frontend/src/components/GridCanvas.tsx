@@ -766,8 +766,9 @@ export default function GridCanvas({
           if (len < 1e-12) return;
 
           const sign = transform.invert ? -1 : 1;
-          const nxNorm = (sign * dy) / len;
-          const nyNorm = (sign * -dx) / len;
+          // SPARTA: N = (0,0,1) x (p2-p1) = (-dy, dx)
+          const nxNorm = (sign * -dy) / len;
+          const nyNorm = (sign * dx) / len;
           const [mx, my] = toScreen((pt1[0] + pt2[0]) / 2, (pt1[1] + pt2[1]) / 2);
           const ex = mx + nxNorm * arrowPx;
           const ey = my - nyNorm * arrowPx;

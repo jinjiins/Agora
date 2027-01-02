@@ -126,6 +126,7 @@ class AtmoRequest(BaseModel):
     target_ppc: int = 20
     fnum_mode: Literal["weight_volume", "uniform_finest", "budget_limited"] = "weight_volume"
     max_particles: int = 2_000_000
+    is_axisym: bool = False
 
 
 @app.post("/api/atmosphere")
@@ -228,21 +229,24 @@ def compute_atmosphere(req: AtmoRequest):
         1e-24,
     )
 
+    # Axisymmetric uniform modes pair with `weight cell radius/only` (w = r)
+    swept = 2.0 * math.pi if (req.dim == 2 and req.is_axisym) else 1.0
+
     if req.fnum_mode == "weight_volume":
         fnum = total_nrho / max(req.target_ppc, 1)
         est_particles = req.est_total_cells * req.target_ppc
         ppc_finest = float(req.target_ppc)
         ppc_coarsest = float(req.target_ppc)
     elif req.fnum_mode == "uniform_finest":
-        fnum = (total_nrho * finest_vol) / max(req.target_ppc, 1)
-        est_particles = (total_nrho * req.domain_volume_m3) / max(fnum, 1e-30)
+        fnum = (total_nrho * swept * finest_vol) / max(req.target_ppc, 1)
+        est_particles = (total_nrho * swept * req.domain_volume_m3) / max(fnum, 1e-30)
         ppc_finest = float(req.target_ppc)
         ppc_coarsest = float(req.target_ppc * (req.lv1_cell_vol_m3 / finest_vol))
     else:
-        fnum = (total_nrho * req.domain_volume_m3) / max(req.max_particles, 1)
+        fnum = (total_nrho * swept * req.domain_volume_m3) / max(req.max_particles, 1)
         est_particles = float(req.max_particles)
-        ppc_finest = (total_nrho * finest_vol) / max(fnum, 1e-30)
-        ppc_coarsest = (total_nrho * req.lv1_cell_vol_m3) / max(fnum, 1e-30)
+        ppc_finest = (total_nrho * swept * finest_vol) / max(fnum, 1e-30)
+        ppc_coarsest = (total_nrho * swept * req.lv1_cell_vol_m3) / max(fnum, 1e-30)
 
     est_ram_mb = (est_particles * 120.0) / (1024.0 * 1024.0)
 

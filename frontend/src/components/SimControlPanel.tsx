@@ -98,17 +98,30 @@ export default function SimControlPanel({
       </label>
 
       {sim.collideModel !== "none" && (
-        <label
-          className="flex items-center gap-1.5 cursor-pointer"
-          title="SPARTA: collide_modify vibrate smooth"
-        >
-          <input
-            type="checkbox"
-            checked={sim.vibrateSmooth}
-            onChange={(e) => update({ vibrateSmooth: e.target.checked })}
-          />
-          <span>Smooth vibrational relaxation</span>
-        </label>
+        <div className="space-y-1">
+          <label
+            className="flex items-center gap-1.5 cursor-pointer"
+            title="SPARTA: collide_modify vibrate smooth"
+          >
+            <input
+              type="checkbox"
+              checked={sim.vibrateSmooth}
+              onChange={(e) => update({ vibrateSmooth: e.target.checked })}
+            />
+            <span>Smooth vibrational relaxation</span>
+          </label>
+          <label
+            className="flex items-center gap-1.5 cursor-pointer"
+            title="SPARTA: collide_modify nearcp yes 10"
+          >
+            <input
+              type="checkbox"
+              checked={sim.nearCollisionPartner ?? true}
+              onChange={(e) => update({ nearCollisionPartner: e.target.checked })}
+            />
+            <span>Near-neighbor collisions (nearcp)</span>
+          </label>
+        </div>
       )}
 
       <div className="space-y-1">

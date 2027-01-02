@@ -280,7 +280,11 @@ export function parseSpartaScript(
           i += 1;
         } else if (kw === "weight" && i + 2 < p.length && p[i + 1].toLowerCase() === "cell") {
           const mode = p[i + 2].toLowerCase();
-          if (mode === "volume" || mode === "radius") {
+          if (mode === "volume") {
+            fnumMode = "weight_volume";
+          } else if (mode === "radius/only") {
+            fnumMode = "uniform_finest";
+          } else if (mode === "radius") {
             fnumMode = "weight_volume";
           }
           i += 2;
@@ -328,14 +332,16 @@ export function parseSpartaScript(
     metrics.finestDx * metrics.finestDy * (dim === 3 ? metrics.finestDz : 1.0),
     1e-24
   );
+  // `weight cell radius/only` (axisymmetric uniform modes): PPC = n * 2*pi*dA / fnum
+  const swept = isAxisym ? 2.0 * Math.PI : 1.0;
   const targetPpc =
     fnumMode === "weight_volume"
       ? Math.max(1, Math.round(nrhoM3 / Math.max(fnum, 1e-30)))
-      : Math.max(1, Math.round((nrhoM3 * finestVol) / Math.max(fnum, 1e-30)));
+      : Math.max(1, Math.round((nrhoM3 * swept * finestVol) / Math.max(fnum, 1e-30)));
   const estParticles =
     fnumMode === "weight_volume"
       ? Math.round(metrics.estTotalCells * targetPpc)
-      : Math.round((nrhoM3 * metrics.domainVolume) / Math.max(fnum, 1e-30));
+      : Math.round((nrhoM3 * swept * metrics.domainVolume) / Math.max(fnum, 1e-30));
 
   return {
     source: "uploaded",
@@ -957,7 +963,7 @@ export function analyzePostRunFeedback(params: {
 
     // 2. Actual particle count & mean PPC vs fnum (when flow.*.dat isn't providing local PPC, or alongside it)
     if (actualAvgPpc !== null && !flow?.has_ppc) {
-      if (actualAvgPpc < 10) {
+      if (actualAvgPpc < 5) {
         const suggestedPpc = Math.min(50, Math.max(20, Math.ceil(config.targetPpc * (20 / Math.max(actualAvgPpc, 2)))));
         const patch: ConfigFeedbackPatch =
           config.fnumMode !== "weight_volume"
@@ -967,9 +973,9 @@ export function analyzePostRunFeedback(params: {
         items.push({
           id: "avg-ppc-low",
           category: "particles",
-          severity: actualAvgPpc < 5 ? "error" : "warn",
+          severity: actualAvgPpc < 2.5 ? "error" : "warn",
           title: `Low actual particle density (~${actualAvgPpc.toFixed(1)} PPC)`,
-          summary: `Steady-state Np (~${Math.round(log.steady_np_mean ?? 0).toLocaleString()}) across ~${cellCount.toLocaleString()} cells is below the DSMC target (≥ 10–20 PPC).`,
+          summary: `Steady-state Np (~${Math.round(log.steady_np_mean ?? 0).toLocaleString()}) across ~${cellCount.toLocaleString()} cells is below the DSMC target (≥ 5–10 PPC with nearcp).`,
           recommendation:
             config.fnumMode !== "weight_volume"
               ? "Switch to 'weight cell volume' with Target PPC = 20 to keep cells well-populated without excessive particles."
@@ -1034,9 +1040,10 @@ export function analyzePostRunFeedback(params: {
     const underPct = flow.under_resolved_pct;
     const severePct = flow.severe_under_resolved_pct ?? 0;
     const adaptSnippet =
-      `# Optional SPARTA dynamic grid adaptation (refine where dx > lambda/3)\n` +
+      `# Optional dynamic grid adaptation (refine where dx > lambda/3).\n` +
+      `# Cells and particles can grow several-fold: watch Np and memory in the log.\n` +
       `compute             clambda lambda/grid c_cgrid[2] c_ctherm[1] N2 kall\n` +
-      `fix                 fadapt adapt ${Math.max(100, config.statsInterval * 2)} all refine coarsen value c_clambda[2] 3.0 6.0 combine min thresh less more`;
+      `fix                 fadapt adapt ${Math.max(100, config.statsInterval * 2)} all refine coarsen value c_clambda[2] 3.0 6.0 combine min thresh less more maxlevel 3`;
 
     if (severePct > 1.0 || underPct > 10.0) {
       const patch: ConfigFeedbackPatch | undefined = flow.hotspot_bounds
@@ -1076,7 +1083,7 @@ export function analyzePostRunFeedback(params: {
 
   // 5. Local PPC (flow.*.dat)
   if (flow && flow.has_ppc && flow.ppc_p05 !== null && flow.low_ppc_pct !== null) {
-    if (flow.ppc_p05 < 5.0 || flow.low_ppc_pct > 15.0) {
+    if (flow.ppc_p05 < 2.5) {
       const targetScale = 12.0 / Math.max(flow.ppc_p05, 1.5);
       const nextPpc = Math.min(60, Math.max(20, Math.round(config.targetPpc * Math.min(targetScale, 3))));
       const patch: ConfigFeedbackPatch =
@@ -1087,7 +1094,7 @@ export function analyzePostRunFeedback(params: {
       items.push({
         id: "local-ppc-low",
         category: "particles",
-        severity: flow.ppc_p05 < 5.0 ? "error" : "warn",
+        severity: flow.ppc_p05 < 1.0 ? "error" : "warn",
         title: `Local wake/rarefied cells have low PPC (p5 = ${flow.ppc_p05.toFixed(1)})`,
         summary: `${flow.low_ppc_pct.toFixed(1)}% of active cells have < 10 particles (median ${(flow.ppc_median ?? 0).toFixed(1)}, min ${(flow.ppc_min ?? 0).toFixed(1)}).`,
         recommendation: `Lower fnum by setting Target PPC → ${nextPpc}${config.fnumMode !== "weight_volume" ? " with weight cell volume" : ""} to stabilize local statistics.`,

@@ -5,11 +5,15 @@ export type WallModel = "diffuse" | "specular" | "cll" | "vanish";
 export type FaceBoundary = "o" | "p" | "r" | "s" | "a";
 export type CollideModel = "vss" | "vhs" | "none";
 export type RegionInsideMode = "any" | "all";
+/** Plane that contains the freestream: "xy" = +Y up, "xz" = +Z up (3D only) */
+export type AoaPlane = "xy" | "xz";
 export type EmitFace = "xlo" | "xhi" | "ylo" | "yhi" | "zlo" | "zhi";
 
 export interface SimConfig {
   collideModel: CollideModel;
   vibrateSmooth: boolean;
+  /** collide_modify nearcp: pick near-neighbour collision partners */
+  nearCollisionPartner?: boolean;
   emitFaces: EmitFace[];
   createInitialParticles: boolean;
   clipSurf: boolean;
@@ -27,6 +31,7 @@ export interface SimConfig {
 export const DEFAULT_SIM_CONFIG: SimConfig = {
   collideModel: "vss",
   vibrateSmooth: true,
+  nearCollisionPartner: true,
   emitFaces: ["xlo"],
   createInitialParticles: true,
   clipSurf: false,
@@ -159,12 +164,12 @@ export function parseSpartaSurf(content: string): SurfData {
     lines,
     triangles,
     bounds: {
-      xmin: xs.length ? Math.min(...xs) : -1,
-      xmax: xs.length ? Math.max(...xs) : 1,
-      ymin: ys.length ? Math.min(...ys) : -1,
-      ymax: ys.length ? Math.max(...ys) : 1,
-      zmin: dim === 3 && zs.length ? Math.min(...zs) : -0.5,
-      zmax: dim === 3 && zs.length ? Math.max(...zs) : 0.5,
+      xmin: xs.length ? xs.reduce((a, v) => Math.min(a, v)) : -1,
+      xmax: xs.length ? xs.reduce((a, v) => Math.max(a, v)) : 1,
+      ymin: ys.length ? ys.reduce((a, v) => Math.min(a, v)) : -1,
+      ymax: ys.length ? ys.reduce((a, v) => Math.max(a, v)) : 1,
+      zmin: dim === 3 && zs.length ? zs.reduce((a, v) => Math.min(a, v)) : -0.5,
+      zmax: dim === 3 && zs.length ? zs.reduce((a, v) => Math.max(a, v)) : 0.5,
     },
   };
 }
@@ -196,11 +201,15 @@ export function validateSurf(surf: SurfData, tol = 1e-7): SurfValidation {
     };
   }
 
-  const edgeCount = new Map<string, { count: number; pair: [number, number] }>();
+  const edgeCount = new Map<string, { count: number; net: number; pair: [number, number] }>();
   const addEdge = (a: number, b: number) => {
     const key = a < b ? `${a}_${b}` : `${b}_${a}`;
     const prev = edgeCount.get(key);
-    edgeCount.set(key, { count: (prev?.count || 0) + 1, pair: [a, b] });
+    edgeCount.set(key, {
+      count: (prev?.count || 0) + 1,
+      net: (prev?.net || 0) + (a < b ? 1 : -1),
+      pair: [a, b],
+    });
   };
 
   for (const [p1, p2, p3] of surf.triangles) {
@@ -210,8 +219,10 @@ export function validateSurf(surf: SurfData, tol = 1e-7): SurfValidation {
   }
 
   const openEdges: [number, number][] = [];
-  edgeCount.forEach(({ count, pair }) => {
-    if (count !== 2) openEdges.push(pair);
+  // net !== 0: both triangles run the edge the same way, i.e. one is flipped.
+  // SPARTA rejects such surfaces as not watertight.
+  edgeCount.forEach(({ count, net, pair }) => {
+    if (count !== 2 || net !== 0) openEdges.push(pair);
   });
 
   return {
@@ -553,7 +564,7 @@ export function estimateStepRecommendation(params: {
   const tauFlowS = domainLx / uChar;
   const stepsPerFlow = Math.max(1, Math.ceil(tauFlowS / dt));
 
-  let autoMult = speedRatio >= 3 ? 4 : speedRatio >= 1 ? 5 : 6;
+  let autoMult = speedRatio >= 3 ? 3 : speedRatio >= 1 ? 5 : 6;
   if (!createInitialParticles) autoMult += 1;
   if (collideModel !== "none" && domainKn < 0.05) autoMult += 1;
 
@@ -828,6 +839,7 @@ export function estimateFallbackAtmosphere(params: {
   targetPpc: number;
   fnumMode: FnumMode;
   maxParticles: number;
+  isAxisym?: boolean;
 }): AtmoResult {
   const {
     dim,
@@ -844,6 +856,7 @@ export function estimateFallbackAtmosphere(params: {
     targetPpc,
     fnumMode,
     maxParticles,
+    isAxisym = false,
   } = params;
 
   const alt = Math.max(0, Math.min(1000, altitudeKm));
@@ -923,6 +936,10 @@ export function estimateFallbackAtmosphere(params: {
   const recDt = Math.min(dtCfl, dtColl);
 
   const finestVol = Math.max(finestDx * finestDy * (dim === 3 ? finestDz : 1.0), 1e-24);
+
+  // Axisymmetric: uniform modes use `weight cell radius/only` (w = r), so
+  // N_cell = n * 2*pi*r*dA / (fnum * r) = n * 2*pi*dA / fnum.
+  const swept = dim === 2 && isAxisym ? 2.0 * Math.PI : 1.0;
   let fnum = 0;
   let estParticles = 0;
   let ppcFinest = 0;
@@ -934,15 +951,15 @@ export function estimateFallbackAtmosphere(params: {
     ppcFinest = targetPpc;
     ppcCoarsest = targetPpc;
   } else if (fnumMode === "uniform_finest") {
-    fnum = (totalNrho * finestVol) / Math.max(targetPpc, 1);
-    estParticles = (totalNrho * domainVolume) / Math.max(fnum, 1e-30);
+    fnum = (totalNrho * swept * finestVol) / Math.max(targetPpc, 1);
+    estParticles = (totalNrho * swept * domainVolume) / Math.max(fnum, 1e-30);
     ppcFinest = targetPpc;
     ppcCoarsest = targetPpc * (lv1CellVol / finestVol);
   } else {
-    fnum = (totalNrho * domainVolume) / Math.max(maxParticles, 1);
+    fnum = (totalNrho * swept * domainVolume) / Math.max(maxParticles, 1);
     estParticles = maxParticles;
-    ppcFinest = (totalNrho * finestVol) / Math.max(fnum, 1e-30);
-    ppcCoarsest = (totalNrho * lv1CellVol) / Math.max(fnum, 1e-30);
+    ppcFinest = (totalNrho * swept * finestVol) / Math.max(fnum, 1e-30);
+    ppcCoarsest = (totalNrho * swept * lv1CellVol) / Math.max(fnum, 1e-30);
   }
 
   return {
@@ -1016,6 +1033,27 @@ export function formatNormalizedFractions(
   return result;
 }
 
+/** Freestream unit vector for an angle of attack in the chosen plane. */
+export function flowDirection(aoaDeg: number, plane: AoaPlane): [number, number, number] {
+  const rad = ((Number.isFinite(aoaDeg) ? aoaDeg : 0) * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return plane === "xz" ? [c, 0, s] : [c, s, 0];
+}
+
+/** Faces the freestream enters through. They must emit, or the inflow is missing. */
+export function inflowFaces(dir: [number, number, number]): EmitFace[] {
+  const eps = 1e-9;
+  const faces: EmitFace[] = [];
+  if (dir[0] > eps) faces.push("xlo");
+  if (dir[0] < -eps) faces.push("xhi");
+  if (dir[1] > eps) faces.push("ylo");
+  if (dir[1] < -eps) faces.push("yhi");
+  if (dir[2] > eps) faces.push("zlo");
+  if (dir[2] < -eps) faces.push("zhi");
+  return faces;
+}
+
 export function generateSpartaScript(params: {
   dim: Dimension;
   surfFilename: string;
@@ -1025,6 +1063,8 @@ export function generateSpartaScript(params: {
   ny: number;
   nz: number;
   velocity: number;
+  aoaDeg?: number;
+  aoaPlane?: AoaPlane;
   fnumMode: FnumMode;
   transform: SurfTransform;
   boundary: BoxBoundary;
@@ -1041,6 +1081,8 @@ export function generateSpartaScript(params: {
     ny,
     nz,
     velocity,
+    aoaDeg = 0,
+    aoaPlane = "xy",
     fnumMode,
     transform,
     boundary,
@@ -1051,15 +1093,17 @@ export function generateSpartaScript(params: {
 
   const effNz = dim === 3 ? nz : 1;
   const isAxisym = dim === 2 && boundary.ylo === "a";
+  const flowDir = flowDirection(isAxisym ? 0 : aoaDeg, dim === 3 ? aoaPlane : "xy");
   const bx = formatAxisBoundary(boundary.xlo, boundary.xhi);
   const by = formatAxisBoundary(boundary.ylo, boundary.yhi);
   const bz = dim === 2 ? "p" : formatAxisBoundary(boundary.zlo, boundary.zhi);
 
   const lines: string[] = [
-    `# Generated by SPARTA-Forge (${dim}D${isAxisym ? " Axisymmetric" : ""})`,
+    `# Generated by Agora (${dim}D${isAxisym ? " Axisymmetric" : ""})`,
     "seed                12345",
     `dimension           ${dim}`,
-    "global              gridcut 0.0 comm/sort yes",
+    // SPARTA default surfmax = 100 stops on fine CAD meshes
+    `global              gridcut 0.0 comm/sort yes${dim === 3 ? " surfmax 2000" : ""}`,
     `boundary            ${bx} ${by} ${bz}`,
     "",
   ];
@@ -1137,7 +1181,7 @@ export function generateSpartaScript(params: {
     const spList = Object.keys(atmo.mole_fractions).join(" ");
     lines.push(`species             air.species ${spList}`);
     lines.push(
-      `mixture             air ${spList} vstream ${velocity.toFixed(1)} 0.0 0.0 temp ${atmo.temp_k.toFixed(2)}`
+      `mixture             air ${spList} vstream ${flowDir.map((d) => (velocity * d).toFixed(3)).join(" ")} temp ${atmo.temp_k.toFixed(2)}`
     );
     const formattedFracs = formatNormalizedFractions(atmo.mole_fractions, 6, 1);
     for (const [sp, fracStr] of Object.entries(formattedFracs)) {
@@ -1147,28 +1191,36 @@ export function generateSpartaScript(params: {
     lines.push(
       `global              nrho ${atmo.nrho_m3.toExponential(4)} fnum ${atmo.fnum.toExponential(4)}`
     );
-    if (isAxisym) {
-      lines.push("global              weight cell radius");
-    } else if (fnumMode === "weight_volume") {
+    if (fnumMode === "weight_volume") {
+      // Valid for planar, axisymmetric (swept volume) and 3D: PPC = nrho / fnum
       lines.push("global              weight cell volume");
+    } else if (isAxisym) {
+      lines.push("global              weight cell radius/only");
     }
 
     lines.push("");
     if (sim.collideModel === "vss") {
       lines.push("collide             vss air air.vss");
       if (sim.vibrateSmooth) lines.push("collide_modify      vibrate smooth");
+      if (sim.nearCollisionPartner) lines.push("collide_modify      nearcp yes 10");
     } else if (sim.collideModel === "vhs") {
       lines.push("collide             vhs air air.vhs");
       if (sim.vibrateSmooth) lines.push("collide_modify      vibrate smooth");
+      if (sim.nearCollisionPartner) lines.push("collide_modify      nearcp yes 10");
     } else {
       lines.push("# collide           none (free molecular flow)");
     }
 
     const validFaces: EmitFace[] =
       dim === 3 ? ["xlo", "xhi", "ylo", "yhi", "zlo", "zhi"] : ["xlo", "xhi", "ylo", "yhi"];
-    const activeOpenFaces = sim.emitFaces.filter(
+    const wantedFaces = Array.from(new Set<EmitFace>([...sim.emitFaces, ...inflowFaces(flowDir)]));
+    const activeOpenFaces = wantedFaces.filter(
       (f) => validFaces.includes(f) && boundary[f] === "o"
     );
+    const blocked = inflowFaces(flowDir).filter((f) => boundary[f] !== "o");
+    if (blocked.length > 0) {
+      lines.push(`# [WARNING] Flow enters through ${blocked.join(", ")} but that boundary is not open (o).`);
+    }
     if (activeOpenFaces.length > 0) {
       lines.push(`fix                 in emit/face air ${activeOpenFaces.join(" ")}`);
     } else {

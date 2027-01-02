@@ -53,7 +53,9 @@ function serializeSurf2D(comment: string, points: Vec2[]): string {
   for (let i = 0; i < n; i++) {
     const p1 = i + 1;
     const p2 = ((i + 1) % n) + 1;
-    lines.push(`${i + 1} ${p1} ${p2}`);
+    // SPARTA 2D outward normal = (0,0,1) x (p2-p1), i.e. the LEFT side of p1->p2.
+    // Points are listed CCW, so each segment is written reversed to face the gas.
+    lines.push(`${i + 1} ${p2} ${p1}`);
   }
   return lines.join("\n") + "\n";
 }
@@ -94,7 +96,7 @@ function makeCircle2D(L: number): string {
 function makeBox2D(L: number): string {
   const hx = L / 2;
   const hy = (0.5 * L) / 2;
-  // CCW order so right-hand normal (dy, -dx) points outward
+  // CCW points (serializeSurf2D reverses segments for SPARTA normals)
   const pts: Vec2[] = [
     [-hx, -hy],
     [hx, -hy],
@@ -107,7 +109,7 @@ function makeBox2D(L: number): string {
 function makeWedge2D(L: number): string {
   const hx = L / 2;
   const halfH = L * Math.tan((15 * Math.PI) / 180);
-  // Nose faces -X; CCW order so (dy, -dx) points outward
+  // Nose faces -X; CCW points (see serializeSurf2D)
   const pts: Vec2[] = [
     [-hx, 0],
     [hx, -halfH],

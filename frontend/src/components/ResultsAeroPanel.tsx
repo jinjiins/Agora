@@ -29,6 +29,7 @@ export interface FreestreamSeed {
   rhoKgM3: number;
   velocityMs: number;
   aoaDeg: number;
+  aoaPlane: "xy" | "xz";
   charLengthM: number;
 }
 
@@ -63,24 +64,28 @@ function heatColor(t: number): string {
 function SurfaceColorPlot({
   summary,
   metric,
+  zUp = false,
 }: {
   summary: AeroSummary;
   metric: "cp" | "heat";
+  zUp?: boolean;
 }) {
   const { bounds, elements } = summary;
   const dx = Math.max(bounds.xmax - bounds.xmin, 1e-6);
-  const dy = Math.max(bounds.ymax - bounds.ymin, 1e-6);
+  const vMin = zUp ? bounds.zmin : bounds.ymin;
+  const vMax = zUp ? bounds.zmax : bounds.ymax;
+  const dv = Math.max(vMax - vMin, 1e-6);
   const pad = 0.16;
   const vbW = dx * (1 + 2 * pad);
-  const vbH = dy * (1 + 2 * pad);
+  const vbH = dv * (1 + 2 * pad);
   const cxMid = (bounds.xmin + bounds.xmax) / 2;
-  const cyMid = (bounds.ymin + bounds.ymax) / 2;
+  const cvMid = (vMin + vMax) / 2;
 
   const values = elements
     .map((e) => (metric === "cp" ? e.cp : e.heatFlux))
     .filter((v): v is number => v !== null && Number.isFinite(v));
-  const minV = values.length ? Math.min(...values) : 0;
-  const maxV = values.length ? Math.max(...values) : 1;
+  const minV = values.length ? values.reduce((a, v) => Math.min(a, v)) : 0;
+  const maxV = values.length ? values.reduce((a, v) => Math.max(a, v)) : 1;
   const span = Math.max(maxV - minV, 1e-18);
 
   const svgW = 480;
@@ -88,7 +93,7 @@ function SurfaceColorPlot({
   const scale = Math.min((svgW - 40) / vbW, (svgH - 40) / vbH);
 
   const toX = (x: number) => svgW / 2 + (x - cxMid) * scale;
-  const toY = (y: number) => svgH / 2 - (y - cyMid) * scale;
+  const toV = (v: number) => svgH / 2 - (v - cvMid) * scale;
 
   return (
     <div className="space-y-1.5">
@@ -101,24 +106,25 @@ function SurfaceColorPlot({
           <line x1={18} y1={24} x2={58} y2={24} stroke="#475569" strokeWidth={1.8} />
           <polygon points="58,24 51,20 51,28" fill="#475569" />
           <text x={18} y={16} fontSize={10} fill="#475569" fontFamily="sans-serif">
-            V∞
+            V∞ ({zUp ? "X-Z" : "X-Y"})
           </text>
         </g>
 
         {elements.map((e) => {
           const val = metric === "cp" ? e.cp : e.heatFlux;
           const norm = val !== null ? (val - minV) / span : 0;
+          const vCoord = zUp ? e.cz : e.cy;
           return (
             <circle
               key={e.id}
               cx={toX(e.cx)}
-              cy={toY(e.cy)}
+              cy={toV(vCoord)}
               r={elements.length > 400 ? 2.2 : 3.6}
               fill={heatColor(norm)}
               opacity={0.92}
             >
               <title>
-                #{e.id} ({e.cx.toFixed(3)}, {e.cy.toFixed(3)}){" "}
+                #{e.id} ({e.cx.toFixed(3)}, {vCoord.toFixed(3)}){" "}
                 {metric === "cp"
                   ? `Cp=${e.cp?.toFixed(3) ?? "--"}`
                   : `q=${fmtHeat(e.heatFlux)}`}
@@ -154,6 +160,7 @@ export default function ResultsAeroPanel({ freestream }: Props) {
     rhoKgM3: freestream.rhoKgM3,
     velocityMs: freestream.velocityMs,
     aoaDeg: freestream.aoaDeg,
+    aoaPlane: freestream.aoaPlane,
     refArea: freestream.isAxisym
       ? Math.PI * Math.pow(freestream.charLengthM / 2, 2)
       : freestream.charLengthM,
@@ -197,6 +204,7 @@ export default function ResultsAeroPanel({ freestream }: Props) {
       rhoKgM3: freestream.rhoKgM3,
       velocityMs: freestream.velocityMs,
       aoaDeg: freestream.aoaDeg,
+      aoaPlane: freestream.aoaPlane,
     };
     const previewSummary = computeAeroSummary(snap, autoMap, tempInputs);
 
@@ -245,6 +253,7 @@ export default function ResultsAeroPanel({ freestream }: Props) {
       rhoKgM3: freestream.rhoKgM3,
       velocityMs: freestream.velocityMs,
       aoaDeg: freestream.aoaDeg,
+      aoaPlane: freestream.aoaPlane,
       isAxisym: prev.dim === 2 ? freestream.isAxisym : false,
     }));
   };
@@ -480,6 +489,21 @@ export default function ResultsAeroPanel({ freestream }: Props) {
                 className="w-full border border-slate-200 rounded p-1 mt-0.5 font-mono text-[11px]"
               />
             </label>
+            {inputs.dim === 3 && (
+              <label>
+                <span className="text-slate-600">Up axis</span>
+                <select
+                  value={inputs.aoaPlane ?? "xy"}
+                  onChange={(e) =>
+                    setInputs((prev) => ({ ...prev, aoaPlane: e.target.value as "xy" | "xz" }))
+                  }
+                  className="w-full border border-slate-200 p-1 rounded mt-0.5 bg-white"
+                >
+                  <option value="xy">+Y up</option>
+                  <option value="xz">+Z up</option>
+                </select>
+              </label>
+            )}
             <label>
               <span className="text-slate-600">Angle of Attack (°)</span>
               <input
@@ -910,91 +934,114 @@ export default function ResultsAeroPanel({ freestream }: Props) {
                   </span>
                   <span className="text-[10px] text-slate-500">Hover points for values</span>
                 </div>
-                <SurfaceColorPlot summary={summary} metric={plotMetric} />
+                <SurfaceColorPlot
+                  summary={summary}
+                  metric={plotMetric}
+                  zUp={inputs.dim === 3 && inputs.aoaPlane === "xz"}
+                />
               </div>
             </div>
 
             {/* 6-DOF Forces & Moments Breakdown */}
-            <div className="p-4 bg-white border border-slate-200 rounded-lg shadow-sm space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-semibold text-slate-800">
-                  6-DOF Forces &amp; Moments{" "}
-                  <span className="font-normal text-slate-500">
-                    (about CG [{inputs.momentOrigin.map((v) => v.toFixed(3)).join(", ")}] m)
-                  </span>
-                </div>
-                <span className="text-[10px] text-slate-500 font-mono">
-                  Frame: +X flow · +Y up · +Z span (Roll=Mx, Yaw=My, Pitch=Mz)
-                </span>
-              </div>
+            {(() => {
+              const zUp = inputs.dim === 3 && inputs.aoaPlane === "xz";
+              const pitchAxis = zUp ? "Y" : "Z";
+              const pitchSym = zUp ? "M_y" : "M_z";
+              const pitchCoeff = zUp ? "C_m" : "C_Mz";
+              const yawAxis = zUp ? "Z" : "Y";
+              const yawSym = zUp ? "M_z" : "M_y";
+              const yawCoeff = zUp ? "C_n" : "C_My";
+              return (
+                <div className="p-4 bg-white border border-slate-200 rounded-lg shadow-sm space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-800">
+                      6-DOF Forces &amp; Moments{" "}
+                      <span className="font-normal text-slate-500">
+                        (about CG [{inputs.momentOrigin.map((v) => v.toFixed(3)).join(", ")}] m)
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-slate-500 font-mono">
+                      {zUp
+                        ? "Frame: +X flow · +Z up · +Y span (Roll=Mx, Pitch=-My, Yaw=Mz)"
+                        : "Frame: +X flow · +Y up · +Z span (Roll=Mx, Yaw=My, Pitch=Mz)"}
+                    </span>
+                  </div>
 
-              {/* Roll / Pitch / Yaw Moment Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 tabular-nums">
-                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200/80">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-slate-600">Roll Moment (M_x)</span>
-                    <span className="text-[10px] font-mono text-slate-500">about X</span>
-                  </div>
-                  <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
-                    C_Mx = {summary.cmRoll.toFixed(4)}
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-500">
-                    M_x = {fmtSci(summary.rollMomentNm, 4)} N·m
-                  </div>
-                </div>
+                  {/* Roll / Pitch / Yaw Moment Cards */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 tabular-nums">
+                    <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200/80">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-slate-600">Roll Moment (M_x)</span>
+                        <span className="text-[10px] font-mono text-slate-500">about X</span>
+                      </div>
+                      <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                        C_Mx = {summary.cmRoll.toFixed(4)}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500">
+                        M_x = {fmtSci(summary.rollMomentNm, 4)} N·m
+                      </div>
+                    </div>
 
-                <div className="p-2.5 rounded-md bg-blue-50/50 border border-blue-200/80">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-blue-900">Pitch Moment (M_z)</span>
-                    <span className="text-[10px] font-mono text-blue-700">about Z</span>
-                  </div>
-                  <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
-                    C_Mz = {summary.cmPitch.toFixed(4)}
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-600">
-                    M_z = {fmtSci(summary.pitchMomentNm, 4)} N·m
-                  </div>
-                </div>
+                    <div className="p-2.5 rounded-md bg-blue-50/50 border border-blue-200/80">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-blue-900">
+                          Pitch Moment ({pitchSym})
+                        </span>
+                        <span className="text-[10px] font-mono text-blue-700">about {pitchAxis}</span>
+                      </div>
+                      <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                        {pitchCoeff} = {summary.cmPitch.toFixed(4)}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600">
+                        Pitch = {fmtSci(summary.pitchMomentNm, 4)} N·m
+                      </div>
+                    </div>
 
-                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200/80">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-slate-600">Yaw Moment (M_y)</span>
-                    <span className="text-[10px] font-mono text-slate-500">about Y</span>
+                    <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200/80">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-slate-600">
+                          Yaw Moment ({yawSym})
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-500">about {yawAxis}</span>
+                      </div>
+                      <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                        {yawCoeff} = {summary.cmYaw.toFixed(4)}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500">
+                        Yaw = {fmtSci(summary.yawMomentNm, 4)} N·m
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
-                    C_My = {summary.cmYaw.toFixed(4)}
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-500">
-                    M_y = {fmtSci(summary.yawMomentNm, 4)} N·m
-                  </div>
-                </div>
-              </div>
 
-              {/* Raw Force Components & Stanton */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
-                <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
-                  <div className="text-[10px] font-sans text-slate-500">Total F_x</div>
-                  <div className="font-semibold text-slate-900">{fmtSci(summary.fxTotal, 4)} N</div>
-                </div>
-                <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
-                  <div className="text-[10px] font-sans text-slate-500">Total F_y</div>
-                  <div className="font-semibold text-slate-900">{fmtSci(summary.fyTotal, 4)} N</div>
-                </div>
-                <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
-                  <div className="text-[10px] font-sans text-slate-500">
-                    Side Force F_z (C_Y = {summary.cy.toFixed(4)})
+                  {/* Raw Force Components & Stanton */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
+                      <div className="text-[10px] font-sans text-slate-500">Total F_x</div>
+                      <div className="font-semibold text-slate-900">{fmtSci(summary.fxTotal, 4)} N</div>
+                    </div>
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
+                      <div className="text-[10px] font-sans text-slate-500">
+                        {zUp ? `Side Force F_y (C_Y = ${summary.cy.toFixed(4)})` : "Total F_y"}
+                      </div>
+                      <div className="font-semibold text-slate-900">{fmtSci(summary.fyTotal, 4)} N</div>
+                    </div>
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
+                      <div className="text-[10px] font-sans text-slate-500">
+                        {zUp ? "Total F_z (Up)" : `Side Force F_z (C_Y = ${summary.cy.toFixed(4)})`}
+                      </div>
+                      <div className="font-semibold text-slate-900">{fmtSci(summary.fzTotal, 4)} N</div>
+                    </div>
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
+                      <div className="text-[10px] font-sans text-slate-500">Peak Stanton (St)</div>
+                      <div className="font-semibold text-slate-900">{fmtSci(summary.peakStanton, 3)}</div>
+                    </div>
                   </div>
-                  <div className="font-semibold text-slate-900">{fmtSci(summary.fzTotal, 4)} N</div>
+                  <p className="text-[11px] text-slate-500 pt-0.5">
+                    Tip: Moments are integrated as <code>Σ (r − r_CG) × F</code>. In 2D, Roll and Yaw are 0 and Pitch (M_z) is active. Adjust CG (x₀, y₀, z₀) on the left to evaluate pitching/directional stability.
+                  </p>
                 </div>
-                <div className="p-2 rounded bg-slate-50 border border-slate-200/80">
-                  <div className="text-[10px] font-sans text-slate-500">Peak Stanton (St)</div>
-                  <div className="font-semibold text-slate-900">{fmtSci(summary.peakStanton, 3)}</div>
-                </div>
-              </div>
-              <p className="text-[11px] text-slate-500 pt-0.5">
-                Tip: Moments are integrated as <code>Σ (r − r_CG) × F</code>. In 2D, Roll (M_x) and Yaw (M_y) are 0 and Pitch (M_z) is active. Adjust CG (x₀, y₀, z₀) on the left to evaluate pitching/directional stability.
-              </p>
-            </div>
+              );
+            })()}
           </>
         )}
       </section>

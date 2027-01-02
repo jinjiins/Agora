@@ -18,6 +18,7 @@ import {
   DefaultGeometryPreset,
   generateDefaultSurf,
 } from "@/lib/defaultGeometries";
+import { RecommendedGrid, computeRecommendedGrid } from "@/lib/gridModel";
 import { ConfigFeedbackPatch, DiagnosticConfigContext } from "@/lib/postRunFeedback";
 import {
   parseSpartaSurf,
@@ -28,6 +29,8 @@ import {
   estimateFallbackAtmosphere,
   estimateStepRecommendation,
   generateSpartaScript,
+  flowDirection,
+  inflowFaces,
   DEFAULT_SIM_CONFIG,
   SurfData,
   BoxRegion,
@@ -114,12 +117,17 @@ export default function HomePage() {
   });
 
   const [velocityMs, setVelocityMs] = useState(7500);
+  const [aoaDeg, setAoaDeg] = useState(0);
+  const [aoaPlane, setAoaPlane] = useState<"xy" | "xz">("xy");
   const [nx, setNx] = useState(50);
   const [ny, setNy] = useState(50);
   const [nz, setNz] = useState(50);
 
   const [fnumMode, setFnumMode] = useState<FnumMode>("weight_volume");
-  const [targetPpc, setTargetPpc] = useState(20);
+  const [targetPpc, setTargetPpc] = useState(10);
+  const [targetErrorPct, setTargetErrorPct] = useState(3);
+  const [gridRec, setGridRec] = useState<RecommendedGrid | null>(null);
+  const [gridRecStale, setGridRecStale] = useState(false);
   const [maxParticles, setMaxParticles] = useState(2_000_000);
   const [backendAtmo, setBackendAtmo] = useState<AtmoResult | null>(null);
   const [atmoSource, setAtmoSource] = useState<"backend" | "fallback">("fallback");
@@ -169,6 +177,7 @@ export default function HomePage() {
         targetPpc,
         fnumMode,
         maxParticles,
+        isAxisym,
       }),
     [
       dim,
@@ -180,6 +189,7 @@ export default function HomePage() {
       targetPpc,
       fnumMode,
       maxParticles,
+      isAxisym,
     ]
   );
 
@@ -258,8 +268,10 @@ export default function HomePage() {
   const activeEmitFaces = useMemo(() => {
     const validFaces: EmitFace[] =
       dim === 3 ? ["xlo", "xhi", "ylo", "yhi", "zlo", "zhi"] : ["xlo", "xhi", "ylo", "yhi"];
-    return sim.emitFaces.filter((f) => validFaces.includes(f) && boundary[f] === "o");
-  }, [dim, sim.emitFaces, boundary]);
+    const dir = flowDirection(isAxisym ? 0 : aoaDeg, dim === 3 ? aoaPlane : "xy");
+    const wanted = Array.from(new Set<EmitFace>([...sim.emitFaces, ...inflowFaces(dir)]));
+    return wanted.filter((f) => validFaces.includes(f) && boundary[f] === "o");
+  }, [dim, sim.emitFaces, boundary, isAxisym, aoaDeg, aoaPlane]);
 
   useEffect(() => {
     const timer = setTimeout(async () => {
@@ -290,6 +302,7 @@ export default function HomePage() {
             target_ppc: targetPpc,
             fnum_mode: fnumMode,
             max_particles: maxParticles,
+            is_axisym: isAxisym,
           }),
         });
         if (res.ok) {
@@ -305,7 +318,7 @@ export default function HomePage() {
       }
     }, 200);
     return () => clearTimeout(timer);
-  }, [dim, velocityMs, atmoOptions, metrics, targetPpc, fnumMode, maxParticles]);
+  }, [dim, velocityMs, atmoOptions, metrics, targetPpc, fnumMode, maxParticles, isAxisym]);
 
   const handleBoundaryChange = (next: BoxBoundary) => {
     setBoundary(next);
@@ -448,6 +461,32 @@ export default function HomePage() {
     [domainBox, refineRegions.length, isAxisym]
   );
 
+  const applyRecommendedGrid = (box: BoxRegion, targetPct: number) => {
+    const grid = computeRecommendedGrid({
+      dim,
+      domainBox: box,
+      surfData,
+      transform,
+      isAxisym,
+      mfpM: effectiveAtmo.mfp_m,
+      velocityMs,
+      wallTempK: wall.tempK,
+      diffuseWall: wall.model === "diffuse",
+      meanMolarMass: effectiveAtmo.mean_molar_mass_g_mol,
+      targetErrorPct: targetPct,
+    });
+    setNx(grid.nx);
+    setNy(grid.ny);
+    if (dim === 3) setNz(grid.nz);
+    setRefineRegions(grid.refineRegions);
+    setGridRec(grid);
+    setGridRecStale(false);
+  };
+
+  useEffect(() => {
+    setGridRecStale(true);
+  }, [dim, isAxisym, velocityMs, atmoOptions.altitudeKm, atmoOptions.model, wall.tempK, wall.model, surfData]);
+
   const handleAutoBox2D = () => {
     const raw = computeAutoDomainBox({
       dim: 2,
@@ -458,7 +497,9 @@ export default function HomePage() {
       velocityMs,
       collideModel: sim.collideModel,
     });
-    setDomainBox(constrainBox(raw, isAxisym, 2));
+    const box = constrainBox(raw, isAxisym, 2);
+    setDomainBox(box);
+    applyRecommendedGrid(box, targetErrorPct);
     setSelectedLevel(1);
     setFitTrigger((t) => t + 1);
   };
@@ -476,7 +517,9 @@ export default function HomePage() {
         velocityMs,
         collideModel: sim.collideModel,
       });
-      setDomainBox(constrainBox(newBox, false, 3));
+      const box = constrainBox(newBox, false, 3);
+      setDomainBox(box);
+      applyRecommendedGrid(box, targetErrorPct);
       setSelectedLevel(1);
       return;
     }
@@ -646,6 +689,8 @@ export default function HomePage() {
     ny,
     nz,
     velocity: velocityMs,
+    aoaDeg,
+    aoaPlane,
     fnumMode,
     transform,
     boundary,
@@ -811,7 +856,10 @@ export default function HomePage() {
               isAxisym,
               rhoKgM3: effectiveAtmo.rho_kg_m3,
               velocityMs,
-              aoaDeg: transform.rotateDeg,
+              // Flow angle, not geometry rotation: with a rotated body and flow along +x,
+              // Fx already is the drag.
+              aoaDeg: isAxisym ? 0 : aoaDeg,
+              aoaPlane: dim === 3 ? aoaPlane : "xy",
               charLengthM: presetSizeM,
             }}
           />
@@ -867,6 +915,37 @@ export default function HomePage() {
                     className="w-full border border-slate-200 p-1.5 rounded mt-0.5 tabular-nums focus:border-blue-500 focus:outline-none"
                   />
                 </label>
+                {!isAxisym && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label>
+                      <span className="text-slate-600">Angle of Attack (°)</span>
+                      <input
+                        type="number"
+                        min={-89}
+                        max={89}
+                        step={1}
+                        value={aoaDeg}
+                        onChange={(e) =>
+                          setAoaDeg(Math.min(89, Math.max(-89, Number(e.target.value) || 0)))
+                        }
+                        className="w-full border border-slate-200 p-1.5 rounded mt-0.5 tabular-nums focus:border-blue-500 focus:outline-none"
+                      />
+                    </label>
+                    {dim === 3 && (
+                      <label>
+                        <span className="text-slate-600">Up axis</span>
+                        <select
+                          value={aoaPlane}
+                          onChange={(e) => setAoaPlane(e.target.value as "xy" | "xz")}
+                          className="w-full border border-slate-200 p-1.5 rounded mt-0.5 bg-white focus:border-blue-500 focus:outline-none"
+                        >
+                          <option value="xy">+Y up</option>
+                          <option value="xz">+Z up</option>
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                )}
                 <div className={`grid ${dim === 3 ? "grid-cols-3" : "grid-cols-2"} gap-2`}>
                   <label>
                     <span className="text-slate-600">Lv.1 Nx</span>
@@ -931,6 +1010,43 @@ export default function HomePage() {
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1 pt-1">
                 5. Weighting &amp; Summary
               </div>
+              <div className="p-3 border border-slate-200 rounded-lg shadow-sm space-y-2 bg-white text-xs">
+                <div className="font-semibold text-slate-800">Auto Grid Accuracy</div>
+                <select
+                  value={targetErrorPct}
+                  onChange={(e) => setTargetErrorPct(Number(e.target.value))}
+                  className="w-full border border-slate-200 p-1.5 rounded bg-white focus:border-blue-500 focus:outline-none"
+                >
+                  <option value={2}>2% - local heat flux</option>
+                  <option value={3}>3% - Cd / heat load (Recommended)</option>
+                  <option value={5}>5% - quick estimate</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={!domainBox}
+                  onClick={() => domainBox && applyRecommendedGrid(domainBox, targetErrorPct)}
+                  className="w-full border border-slate-200 p-1.5 rounded bg-slate-50 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Apply Recommended Grid
+                </button>
+                {gridRec && (
+                  <div className="text-[10px] text-slate-600 space-y-0.5 tabular-nums">
+                    <div>
+                      Last applied: ~{gridRec.estCells.toLocaleString()} cells, est. grid error Cd{" "}
+                      {gridRec.error.cdPct.toFixed(1)}% / heat {gridRec.error.heatPct.toFixed(1)}%
+                      {gridRecStale && (
+                        <span className="ml-1 font-semibold text-amber-700">(Outdated — re-apply)</span>
+                      )}
+                    </div>
+                    {gridRec.warnings.map((w) => (
+                      <div key={w} className="text-amber-700">
+                        {w}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="p-3 border border-slate-200 rounded-lg shadow-sm space-y-2 bg-white text-xs">
                 <div className="font-semibold text-slate-800">Particle Weighting (fnum)</div>
                 <select
@@ -1147,7 +1263,7 @@ export default function HomePage() {
                     {validation.isWatertight
                       ? "✓ Watertight"
                       : dim === 3
-                        ? `⚠ ${validation.openEdges.length} Open Edges`
+                        ? `⚠ ${validation.openEdges.length} Open / Flipped Edges`
                         : `⚠ ${validation.openPointIds.length} Open Points`}
                   </span>
                 )}

@@ -1,4 +1,4 @@
-import { Dimension } from "./surfParser";
+import { AoaPlane, Dimension } from "./surfParser";
 
 export interface SurfDumpTimestep {
   timestep: number;
@@ -29,6 +29,8 @@ export interface AeroInputs {
   rhoKgM3: number;
   velocityMs: number;
   aoaDeg: number;
+  /** Plane containing the freestream; default "xy" */
+  aoaPlane?: AoaPlane;
   refArea: number;
   refLength: number;
   refSpan: number;
@@ -490,20 +492,26 @@ export function computeAeroSummary(
   const sym = inputs.symmetryFactor;
   const fxTotal = fxSum * sym;
   // For half-body symmetry across y=0, symmetric lift cancels unless AoA != 0
-  const fyTotal = fySum * (sym === 2 && Math.abs(inputs.aoaDeg) < 1e-6 ? 0 : sym);
+  // Axisymmetric: radial force integrates to zero around the full revolution.
+  const noLift = inputs.isAxisym || (sym === 2 && Math.abs(inputs.aoaDeg) < 1e-6);
+  const zUp = inputs.dim === 3 && inputs.aoaPlane === "xz";
+  // z-up half model is mirrored across y = 0: side force cancels, lift doubles
+  const fyTotal = zUp ? (sym === 2 ? 0 : fySum) : noLift ? 0 : fySum * sym;
   const fzTotal = fzSum * sym;
+  const upTotal = zUp ? fzTotal : fyTotal;
 
   const rad = (inputs.aoaDeg * Math.PI) / 180;
   const cosA = Math.cos(rad);
   const sinA = Math.sin(rad);
 
-  const dragN = fxTotal * cosA + fyTotal * sinA;
-  const liftN = -fxTotal * sinA + fyTotal * cosA;
-  const sideN = fzTotal;
+  const dragN = fxTotal * cosA + upTotal * sinA;
+  const liftN = -fxTotal * sinA + upTotal * cosA;
+  const sideN = zUp ? fyTotal : fzTotal;
 
-  const rollMomentNm = mxSum * sym;
-  const yawMomentNm = mySum * sym;
-  const pitchMomentNm = mzSum * (sym === 2 && Math.abs(inputs.aoaDeg) < 1e-6 ? 0 : sym);
+  // Same sense in both planes: positive pitch = up-force acting aft of the origin.
+  const rollMomentNm = zUp && sym === 2 ? 0 : mxSum * sym;
+  const yawMomentNm = zUp ? (sym === 2 ? 0 : mzSum) : mySum * sym;
+  const pitchMomentNm = zUp ? -mySum * sym : noLift ? 0 : mzSum * sym;
 
   const dx = Math.max(xmax - xmin, 1e-9);
   const dy = Math.max(ymax - ymin, 1e-9);

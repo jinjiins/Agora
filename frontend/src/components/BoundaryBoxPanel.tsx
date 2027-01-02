@@ -95,7 +95,7 @@ export default function BoundaryBoxPanel({ dim, boundary, onChange }: Props) {
 
       {dim === 2 && boundary.ylo === "a" && (
         <p className="text-[11px] text-blue-700 bg-blue-50 px-2 py-1 rounded">
-          Axisymmetric mode: locks <b>ymin = 0</b> and enables <b>global weight cell radius</b>.
+          Axisymmetric mode: locks <b>ymin = 0</b> and enables <b>axisymmetric cell weighting</b>.
         </p>
       )}
 
