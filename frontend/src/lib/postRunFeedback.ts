@@ -106,7 +106,7 @@ export interface ConfigFeedbackPatch {
 export interface FeedbackItem {
   id: string;
   category: "convergence" | "particles" | "collision" | "sampling" | "local_grid";
-  severity: "error" | "warn" | "ok";
+  severity: "error" | "warn" | "info" | "ok";
   title: string;
   summary: string;
   recommendation: string;
@@ -121,6 +121,8 @@ export interface FeedbackReport {
   actualEffPpc: number | null;
   estAchievedScatterPct: number | null;
   combinedPatch: ConfigFeedbackPatch | null;
+  /** Estimated compute cost multiplier (steps × particles) if combinedPatch is applied */
+  combinedComputeMultiplier: number | null;
   actionableCount: number;
 }
 
@@ -1090,16 +1092,17 @@ export function analyzePostRunFeedback(params: {
             },
           }
         : undefined;
-      if (patch) mergePatch(patch);
+      // Reference only: do NOT auto-merge into Apply All, because Tab 1's 3% grid targets
+      // integrated force/heat accuracy rather than strict local dx <= lambda/3 everywhere.
       items.push({
         id: "local-dx-mfp",
         category: "local_grid",
-        severity: severePct > 2.0 || underPct > 25.0 ? "error" : "warn",
-        title: `Local grid under-resolved: ${underPct.toFixed(1)}% of cells exceed λ_local / 3`,
+        severity: "info",
+        title: `Local Δx / λ_local reference: ${underPct.toFixed(1)}% of cells exceed λ_local / 3`,
         summary: `95th percentile Δx/λ_local = ${flow.dx_mfp_p95.toFixed(2)} (max ${(flow.dx_mfp_max ?? 0).toFixed(2)}, ${severePct.toFixed(1)}% exceed 1.0×λ) across ${flow.active_cells.toLocaleString()} active cells.`,
         recommendation:
-          "Add a 2× local refinement box around the high-density shock/stagnation hotspot, or enable SPARTA dynamic grid adaptation (fix adapt).",
-        applyLabel: patch ? "Add 2× Refinement Box at Hotspot" : undefined,
+          "Tab 1's 3% auto-grid already meets integrated Cd/heat targets without strict λ/3 everywhere. Refine locally only if you need peak shock-layer resolution.",
+        applyLabel: patch ? "Add 2× Refinement Box (Optional)" : undefined,
         patch,
         snippet: adaptSnippet,
       });
@@ -1189,10 +1192,30 @@ export function analyzePostRunFeedback(params: {
     }
   }
 
-  const order: Record<FeedbackItem["severity"], number> = { error: 0, warn: 1, ok: 2 };
+  const order: Record<FeedbackItem["severity"], number> = { error: 0, warn: 1, info: 2, ok: 3 };
   items.sort((a, b) => order[a.severity] - order[b.severity]);
 
-  const actionableCount = items.filter((it) => it.patch && it.severity !== "ok").length;
+  const actionableCount = items.filter(
+    (it) => it.patch && (it.severity === "error" || it.severity === "warn")
+  ).length;
+
+  let combinedComputeMultiplier: number | null = null;
+  if (hasPatch) {
+    const oldSteps = Math.max(config.transientSteps + config.sampleSteps, 1);
+    const nextSteps = Math.max(
+      (combined.transientSteps ?? config.transientSteps) +
+        (combined.sampleSteps ?? config.sampleSteps),
+      1
+    );
+    const stepRatio = nextSteps / oldSteps;
+    const oldPpc = Math.max(config.targetPpc, 1);
+    const nextPpc = Math.max(combined.targetPpc ?? config.targetPpc, 1);
+    const ppcRatio = nextPpc / oldPpc;
+    const mult = stepRatio * ppcRatio;
+    if (Number.isFinite(mult) && mult > 0) {
+      combinedComputeMultiplier = mult;
+    }
+  }
 
   return {
     items,
@@ -1200,6 +1223,7 @@ export function analyzePostRunFeedback(params: {
     actualEffPpc,
     estAchievedScatterPct,
     combinedPatch: hasPatch ? combined : null,
+    combinedComputeMultiplier,
     actionableCount,
   };
 }

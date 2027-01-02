@@ -109,7 +109,7 @@ interface Props {
   /** Default 3D slice plane hint (e.g., "xz" when +Z up, "xy" otherwise) */
   defaultPlane?: SlicePlane;
   /** Optional body elements (centroids) from loaded surf.*.dat to overlay silhouette */
-  bodyPoints?: Array<{ x: number; y: number; z: number }>;
+  bodyPoints?: Array<{ x: number; y: number; z: number; size?: number }>;
   /** Mean molar mass (g/mol) for Mach calculation */
   meanMolarMassGmol?: number;
   /** True when axisymmetric geometry is active */
@@ -257,8 +257,8 @@ export default function FlowFieldViewer({
     if (rangeMode === "custom") {
       const pLo = Number(customMin);
       const pHi = Number(customMax);
-      if (Number.isFinite(pLo)) lo = pLo;
-      if (Number.isFinite(pHi)) hi = pHi;
+      if (customMin.trim() !== "" && Number.isFinite(pLo)) lo = pLo;
+      if (customMax.trim() !== "" && Number.isFinite(pHi)) hi = pHi;
     }
     if (activeMeta?.diverging && rangeMode !== "custom") {
       const m = Math.max(Math.abs(lo), Math.abs(hi), 1e-12);
@@ -275,11 +275,20 @@ export default function FlowFieldViewer({
     return { lo, hi };
   }, [slice, rangeMode, customMin, customMax, logScale, activeMeta]);
 
-  // Interactive pan/zoom viewport state
+  // Interactive pan/zoom viewport state:
+  // `view` updates immediately on wheel/drag (60 FPS cached transform preview),
+  // `renderView` commits after a short debounce so 450k-cell full redraws never stutter.
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const baseRef = useRef<HTMLCanvasElement | null>(null);
+  const baseViewRef = useRef<{ scale: number; panX: number; panY: number }>({
+    scale: 1,
+    panX: 0,
+    panY: 0,
+  });
   const [canvasSize, setCanvasSize] = useState({ width: 800, height: 500 });
   const [view, setView] = useState({ scale: 1, panX: 0, panY: 0 });
+  const [renderView, setRenderView] = useState({ scale: 1, panX: 0, panY: 0 });
   const dragRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
     active: false,
     lastX: 0,
@@ -290,8 +299,24 @@ export default function FlowFieldViewer({
 
   // Fit view whenever slice bounds or mirror state changes
   const resetView = useCallback(() => {
-    setView({ scale: 1, panX: 0, panY: 0 });
+    const init = { scale: 1, panX: 0, panY: 0 };
+    setView(init);
+    setRenderView(init);
   }, []);
+
+  useEffect(() => {
+    if (
+      view.scale === renderView.scale &&
+      view.panX === renderView.panX &&
+      view.panY === renderView.panY
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRenderView(view);
+    }, 110);
+    return () => window.clearTimeout(timer);
+  }, [view, renderView]);
 
   useEffect(() => {
     resetView();
@@ -327,35 +352,44 @@ export default function FlowFieldViewer({
     };
   }, [slice.hMin, slice.hMax, slice.vMin, slice.vMax, effMirror]);
 
-  const getTransform = useCallback(() => {
-    const padL = 52;
-    const padR = 16;
-    const padT = 16;
-    const padB = 34;
-    const plotW = Math.max(50, canvasSize.width - padL - padR);
-    const plotH = Math.max(50, canvasSize.height - padT - padB);
-    const basePxPerM = Math.min(plotW / worldBounds.hSpan, plotH / worldBounds.vSpan) * 0.96;
-    const pxPerM = basePxPerM * view.scale;
-    const cx = padL + plotW / 2 + view.panX;
-    const cy = padT + plotH / 2 + view.panY;
-    const hMid = 0.5 * (worldBounds.hMin + worldBounds.hMax);
-    const vMid = 0.5 * (worldBounds.vMin + worldBounds.vMax);
-    return {
-      padL,
-      padR,
-      padT,
-      padB,
-      plotW,
-      plotH,
-      pxPerM,
-      toScreenX: (h: number) => cx + (h - hMid) * pxPerM,
-      toScreenY: (v: number) => cy - (v - vMid) * pxPerM,
-      toWorldH: (sx: number) => hMid + (sx - cx) / pxPerM,
-      toWorldV: (sy: number) => vMid - (sy - cy) / pxPerM,
-    };
-  }, [canvasSize, worldBounds, view]);
+  const makeTransform = useCallback(
+    (vState: { scale: number; panX: number; panY: number }) => {
+      const padL = 52;
+      const padR = 16;
+      const padT = 16;
+      const padB = 34;
+      const plotW = Math.max(50, canvasSize.width - padL - padR);
+      const plotH = Math.max(50, canvasSize.height - padT - padB);
+      const basePxPerM = Math.min(plotW / worldBounds.hSpan, plotH / worldBounds.vSpan) * 0.96;
+      const pxPerM = basePxPerM * vState.scale;
+      const cx = padL + plotW / 2 + vState.panX;
+      const cy = padT + plotH / 2 + vState.panY;
+      const hMid = 0.5 * (worldBounds.hMin + worldBounds.hMax);
+      const vMid = 0.5 * (worldBounds.vMin + worldBounds.vMax);
+      return {
+        padL,
+        padR,
+        padT,
+        padB,
+        plotW,
+        plotH,
+        pxPerM,
+        toScreenX: (h: number) => cx + (h - hMid) * pxPerM,
+        toScreenY: (v: number) => cy - (v - vMid) * pxPerM,
+        toWorldH: (sx: number) => hMid + (sx - cx) / pxPerM,
+        toWorldV: (sy: number) => vMid - (sy - cy) / pxPerM,
+      };
+    },
+    [canvasSize, worldBounds]
+  );
 
-  // Render flowfield onto HiDPI Canvas
+  const getTransform = useCallback(() => makeTransform(view), [makeTransform, view]);
+  const getRenderTransform = useCallback(
+    () => makeTransform(renderView),
+    [makeTransform, renderView]
+  );
+
+  // Full-resolution flowfield render (runs on committed `renderView`, cached into `baseRef`)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -367,7 +401,8 @@ export default function FlowFieldViewer({
     canvas.height = Math.max(1, Math.round(canvasSize.height * dpr));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const { padL, padT, plotW, plotH, pxPerM, toScreenX, toScreenY } = getTransform();
+    const { padL, padT, plotW, plotH, pxPerM, toScreenX, toScreenY, toWorldH, toWorldV } =
+      getRenderTransform();
 
     // Background
     ctx.fillStyle = "#0f172a";
@@ -516,6 +551,11 @@ export default function FlowFieldViewer({
       ctx.fillStyle = "rgba(255,255,255,0.9)";
       for (let i = 0; i < bodyPoints.length; i++) {
         const bp = bodyPoints[i];
+        if (flow.dim === 3) {
+          // Only the elements the slice plane cuts, not the whole body projected onto it
+          const bn = slice.plane === "xy" ? bp.z : slice.plane === "xz" ? bp.y : bp.x;
+          if (Math.abs(bn - slice.sliceCoord) > 0.6 * (bp.size ?? 0)) continue;
+        }
         const bh = slice.plane === "yz" ? bp.y : bp.x;
         const bv = slice.plane === "xy" ? bp.y : bp.z;
         const sx = toScreenX(bh);
@@ -542,18 +582,6 @@ export default function FlowFieldViewer({
       ctx.restore();
     }
 
-    // Highlight hovered cell
-    if (hoveredCellIdx !== null) {
-      const hc = slice.cells.find((c) => c.idx === hoveredCellIdx);
-      if (hc) {
-        const xPx = toScreenX(hc.h - 0.5 * hc.dh);
-        const yPx = toScreenY(hc.v + 0.5 * hc.dv);
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.6;
-        ctx.strokeRect(xPx, yPx, hc.dh * pxPerM, hc.dv * pxPerM);
-      }
-    }
-
     ctx.restore();
 
     // Plot frame border
@@ -565,10 +593,10 @@ export default function FlowFieldViewer({
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
 
-    const visHMin = getTransform().toWorldH(padL);
-    const visHMax = getTransform().toWorldH(padL + plotW);
-    const visVMin = getTransform().toWorldV(padT + plotH);
-    const visVMax = getTransform().toWorldV(padT);
+    const visHMin = toWorldH(padL);
+    const visHMax = toWorldH(padL + plotW);
+    const visVMin = toWorldV(padT + plotH);
+    const visVMax = toWorldV(padT);
 
     const drawTicks = (minV: number, maxV: number, count: number) => {
       const span = Math.max(maxV - minV, 1e-9);
@@ -620,6 +648,13 @@ export default function FlowFieldViewer({
     ctx.textAlign = "center";
     ctx.fillText(slice.vLabel, 0, 0);
     ctx.restore();
+
+    // Keep the finished plot so that hovering and live pan/zoom do not redraw every cell
+    const base = baseRef.current ?? (baseRef.current = document.createElement("canvas"));
+    base.width = canvas.width;
+    base.height = canvas.height;
+    base.getContext("2d")?.drawImage(canvas, 0, 0);
+    baseViewRef.current = renderView;
   }, [
     canvasSize,
     slice,
@@ -630,14 +665,86 @@ export default function FlowFieldViewer({
     showGrid,
     effMirror,
     bodyPoints,
-    hoveredCellIdx,
-    getTransform,
+    flow.dim,
+    renderView,
+    getRenderTransform,
   ]);
 
+  // Fast 60 FPS composite layer: transforms cached plot during pan/zoom + draws hover outline
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const base = baseRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !base || !ctx || base.width !== canvas.width) return;
+
+    const bv = baseViewRef.current;
+    const sameView =
+      view.scale === bv.scale && view.panX === bv.panX && view.panY === bv.panY;
+
+    if (sameView) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(base, 0, 0);
+      ctx.restore();
+    } else {
+      const dpr = window.devicePixelRatio || 1;
+      const { padL, padT, plotW, plotH } = getTransform();
+      const cx0 = padL + plotW / 2;
+      const cy0 = padT + plotH / 2;
+      const ratio = view.scale / Math.max(bv.scale, 1e-6);
+
+      // Keep axis frame from base, transform only the interior plot bitmap
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(base, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.beginPath();
+      ctx.rect(padL, padT, plotW, plotH);
+      ctx.clip();
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(padL, padT, plotW, plotH);
+      ctx.translate(cx0 + view.panX, cy0 + view.panY);
+      ctx.scale(ratio, ratio);
+      ctx.translate(-(cx0 + bv.panX), -(cy0 + bv.panY));
+      ctx.drawImage(
+        base,
+        padL * dpr,
+        padT * dpr,
+        plotW * dpr,
+        plotH * dpr,
+        padL,
+        padT,
+        plotW,
+        plotH
+      );
+      ctx.restore();
+      return;
+    }
+
+    const hc = hoveredCellIdx !== null ? slice.cells.find((c) => c.idx === hoveredCellIdx) : null;
+    if (!hc) return;
+    const { padL, padT, plotW, plotH, pxPerM, toScreenX, toScreenY } = getTransform();
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, padT, plotW, plotH);
+    ctx.clip();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(
+      toScreenX(hc.h - 0.5 * hc.dh),
+      toScreenY(hc.v + 0.5 * hc.dv),
+      hc.dh * pxPerM,
+      hc.dv * pxPerM
+    );
+    ctx.restore();
+  }, [hoveredCellIdx, view, slice, canvasSize, getTransform]);
+
   // Pointer handlers (zoom / pan / hover probe)
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+  const handleWheel = (e: WheelEvent) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
     e.preventDefault();
-    const rect = e.currentTarget.getBoundingClientRect();
+    const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
@@ -661,6 +768,17 @@ export default function FlowFieldViewer({
       };
     });
   };
+
+  // React attaches wheel listeners as passive, so the page would scroll while zooming
+  const wheelRef = useRef(handleWheel);
+  wheelRef.current = handleWheel;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => wheelRef.current(e);
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     dragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
@@ -1066,7 +1184,6 @@ export default function FlowFieldViewer({
           >
             <canvas
               ref={canvasRef}
-              onWheel={handleWheel}
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
               onMouseUp={handleMouseUpOrLeave}
@@ -1078,6 +1195,16 @@ export default function FlowFieldViewer({
               onDoubleClick={resetView}
               className="w-full h-full cursor-crosshair block"
             />
+            {slice.activeCount === 0 && (
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <div className="px-4 py-3 rounded-lg bg-slate-950/90 text-slate-200 text-xs text-center max-w-sm">
+                  No averaged data in this slice at step {snap.timestep.toLocaleString()}.
+                  {snap.timestep === 0
+                    ? " flow.0.dat is written before sampling starts: load the flow file with the largest step number."
+                    : ""}
+                </div>
+              </div>
+            )}
             <div className="absolute top-2.5 right-3 px-2 py-0.5 rounded bg-slate-950/75 text-slate-300 text-[10px] font-mono pointer-events-none">
               Wheel: Zoom · Drag: Pan · Dbl-click: Reset
             </div>
@@ -1123,8 +1250,8 @@ export default function FlowFieldViewer({
                   </span>
                 )}
                 {probe.temp !== null && (
-                  <span>
-                    <b className="text-rose-300">T</b>={fmtVal(probe.temp, 1)} K
+                  <span title="Translational temperature (excludes rotational/vibrational modes)">
+                    <b className="text-rose-300">T_tr</b>={fmtVal(probe.temp, 1)} K
                   </span>
                 )}
                 {probe.nrho !== null && (

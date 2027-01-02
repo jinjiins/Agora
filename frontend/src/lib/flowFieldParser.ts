@@ -361,8 +361,8 @@ export function getAvailableQuantities(
   if (mapping.tempCol !== null) {
     list.push({
       key: "temp",
-      label: "Temperature (T)",
-      shortLabel: "Temp",
+      label: "Translational Temp (T_tr)",
+      shortLabel: "T_trans",
       unit: "K",
       defaultLog: false,
     });

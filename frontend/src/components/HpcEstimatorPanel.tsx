@@ -15,13 +15,14 @@ interface Props {
 }
 
 const HARDWARE_PRESETS = [
-  { label: "Workstation", cores: 16, ramGb: 64, net: "ib" as NetworkType },
-  { label: "Server 64c", cores: 64, ramGb: 128, net: "ib" as NetworkType },
-  { label: "HPC 128c", cores: 128, ramGb: 256, net: "ib" as NetworkType },
+  { label: "PC (16c)", cores: 16, ramGb: 64, maxNodes: 1, net: "ib" as NetworkType },
+  { label: "Server (64c)", cores: 64, ramGb: 128, maxNodes: 1, net: "ib" as NetworkType },
+  { label: "HPC Cluster", cores: 128, ramGb: 256, maxNodes: 32, net: "ib" as NetworkType },
 ];
 
 function snapCoreCount(raw: number, cap: number): number {
   const clamped = Math.max(1, Math.min(cap, Math.round(raw)));
+  if (clamped >= cap) return cap;
   const nice = [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256];
   let best = 1;
   for (const n of nice) {
@@ -46,14 +47,17 @@ export default function HpcEstimatorPanel({
   dynamicBalance,
   onToggleDynamicBalance,
 }: Props) {
-  const [coresPerNode, setCoresPerNode] = useState(64);
-  const [ramPerNodeGb, setRamPerNodeGb] = useState(128);
+  const [coresPerNode, setCoresPerNode] = useState(16);
+  const [ramPerNodeGb, setRamPerNodeGb] = useState(64);
+  const [maxNodes, setMaxNodes] = useState(1);
   const [network, setNetwork] = useState<NetworkType>("ib");
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const estimate = useMemo(() => {
     const safeCores = Math.max(1, Math.round(coresPerNode || 1));
     const safeRamGb = Math.max(1, ramPerNodeGb || 1);
+    const safeMaxNodes = Math.max(1, Math.round(maxNodes || 1));
+    const isSingleMachine = safeMaxNodes === 1;
     const cells = Math.max(1, estCells);
     const particles = Math.max(1, estParticles);
     const steps = Math.max(1, totalSteps);
@@ -61,38 +65,63 @@ export default function HpcEstimatorPanel({
     // Total RAM including grid, surface, MPI buffers (~1.6x headroom)
     const estRamGb = ((particles * 120 + cells * 300) * 1.6) / (1024 * 1024 * 1024);
     const minNodesRam = Math.max(1, Math.ceil(estRamGb / safeRamGb));
+    const exceedsMaxRam = estRamGb > safeRamGb * safeMaxNodes;
 
-    // SPARTA strong-scaling rule of thumb
-    const targetParticlesPerCore = network === "ethernet" ? 60_000 : 25_000;
-    const minCellsPerCore = dim === 3 ? 1_200 : 800;
+    // SPARTA strong-scaling rule of thumb (2D local/IB scales down to ~6k ptcls/core)
+    const targetParticlesPerCore =
+      !isSingleMachine && network === "ethernet"
+        ? 60_000
+        : dim === 2
+          ? 6_000
+          : 25_000;
+    const minCellsPerCore = dim === 3 ? 1_200 : 300;
 
     const maxCoresByParticles = Math.max(1, Math.floor(particles / targetParticlesPerCore));
     const maxCoresByCells = Math.max(1, Math.floor(cells / minCellsPerCore));
     const idealCores = Math.max(1, Math.min(maxCoresByParticles, maxCoresByCells));
+    const idealNodes = Math.max(1, Math.ceil(idealCores / safeCores));
 
     let recNodes = 1;
     let recCores = 1;
     let tasksPerNode = 1;
-    let bottleneck: "Memory-limited" | "Cell-limited" | "Particle-limited" = "Particle-limited";
+    let bottleneck: "Memory-limited" | "Cell-limited" | "Particle-limited" | "Hardware-capped" =
+      "Particle-limited";
 
-    if (minNodesRam > Math.ceil(idealCores / safeCores)) {
-      bottleneck = "Memory-limited";
-      recNodes = minNodesRam;
-      tasksPerNode = Math.min(
-        safeCores,
-        Math.max(1, Math.ceil(Math.max(idealCores, minNodesRam) / minNodesRam))
-      );
-      recCores = recNodes * tasksPerNode;
+    if (isSingleMachine) {
+      recNodes = 1;
+      if (idealCores >= safeCores) {
+        recCores = safeCores;
+        bottleneck = exceedsMaxRam ? "Memory-limited" : "Hardware-capped";
+      } else {
+        recCores = snapCoreCount(idealCores, safeCores);
+        bottleneck = maxCoresByCells < maxCoresByParticles ? "Cell-limited" : "Particle-limited";
+      }
+      tasksPerNode = recCores;
     } else {
-      bottleneck = maxCoresByCells < maxCoresByParticles ? "Cell-limited" : "Particle-limited";
-      if (idealCores <= safeCores) {
+      const unclampedNodes = Math.max(minNodesRam, idealNodes);
+      if (minNodesRam > Math.ceil(idealCores / safeCores)) {
+        bottleneck = "Memory-limited";
+        recNodes = Math.min(safeMaxNodes, minNodesRam);
+        tasksPerNode = Math.min(
+          safeCores,
+          Math.max(1, Math.ceil(Math.max(idealCores, recNodes) / recNodes))
+        );
+        recCores = recNodes * tasksPerNode;
+      } else if (idealCores <= safeCores) {
+        bottleneck = maxCoresByCells < maxCoresByParticles ? "Cell-limited" : "Particle-limited";
         recNodes = 1;
         recCores = snapCoreCount(idealCores, safeCores);
         tasksPerNode = recCores;
       } else {
-        recNodes = Math.max(1, Math.round(idealCores / safeCores));
+        recNodes = Math.min(safeMaxNodes, Math.max(1, Math.round(idealCores / safeCores)));
         tasksPerNode = safeCores;
         recCores = recNodes * safeCores;
+        bottleneck =
+          unclampedNodes > safeMaxNodes
+            ? "Hardware-capped"
+            : maxCoresByCells < maxCoresByParticles
+              ? "Cell-limited"
+              : "Particle-limited";
       }
     }
 
@@ -107,25 +136,38 @@ export default function HpcEstimatorPanel({
     const fastSec = work / (recCores * highRate);
     const slowSec = work / (recCores * lowRate);
 
+    // Optional reference time if run at unconstrained cluster ideal cores
+    const idealEff = idealNodes === 1 ? 0.9 : 0.8;
+    const idealFastSec = work / (idealCores * (dim === 3 ? 2.2e6 : 3.2e6) * idealEff);
+    const idealSlowSec = work / (idealCores * (dim === 3 ? 0.8e6 : 1.2e6) * idealEff);
+
     const mpiCmd =
       recNodes > 1
         ? `#SBATCH --nodes=${recNodes} --ntasks-per-node=${tasksPerNode}\nmpirun -np ${recCores} spa_mpi -in in.sparta`
         : `mpirun -np ${recCores} spa_mpi -in in.sparta`;
 
     return {
+      isSingleMachine,
       estRamGb,
+      totalAvailRamGb: safeRamGb * safeMaxNodes,
+      exceedsMaxRam,
       recNodes,
       recCores,
       tasksPerNode,
+      idealCores,
+      idealNodes,
+      idealFastSec,
+      idealSlowSec,
+      isCapped: idealCores > recCores,
       particlesPerCore,
       cellsPerCore,
       bottleneck,
       fastSec,
       slowSec,
       mpiCmd,
-      singleNodeBest: recNodes === 1 && idealCores < safeCores,
+      singleNodeBest: !isSingleMachine && recNodes === 1 && idealCores < safeCores,
     };
-  }, [coresPerNode, ramPerNodeGb, network, dim, estCells, estParticles, totalSteps]);
+  }, [coresPerNode, ramPerNodeGb, maxNodes, network, dim, estCells, estParticles, totalSteps]);
 
   const handleCopyCmd = async () => {
     try {
@@ -153,8 +195,18 @@ export default function HpcEstimatorPanel({
     <details className="border border-slate-200 rounded-lg shadow-sm bg-white text-xs">
       <summary className="cursor-pointer select-none px-3 py-2.5 flex items-center justify-between gap-2 font-semibold text-slate-800 hover:bg-slate-50 rounded-lg">
         <span>Parallel &amp; Node Estimator</span>
-        <span className="px-1.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[10px] font-mono font-semibold tabular-nums">
-          {estimate.recCores}c · {estimate.recNodes}N
+        <span
+          className={`px-1.5 py-0.5 rounded-full border text-[10px] font-mono font-semibold tabular-nums ${
+            estimate.exceedsMaxRam
+              ? "bg-red-50 border-red-200 text-red-700"
+              : "bg-blue-50 border-blue-200 text-blue-700"
+          }`}
+        >
+          {estimate.exceedsMaxRam
+            ? `RAM > ${estimate.totalAvailRamGb}GB`
+            : estimate.isSingleMachine
+              ? `${estimate.recCores}c · ~${formatDuration(estimate.fastSec)}–${formatDuration(estimate.slowSec)}`
+              : `${estimate.recCores}c · ${estimate.recNodes}N`}
         </span>
       </summary>
 
@@ -162,7 +214,10 @@ export default function HpcEstimatorPanel({
         {/* Hardware Presets */}
         <div className="grid grid-cols-3 gap-1">
           {HARDWARE_PRESETS.map((p) => {
-            const active = coresPerNode === p.cores && ramPerNodeGb === p.ramGb;
+            const active =
+              coresPerNode === p.cores &&
+              ramPerNodeGb === p.ramGb &&
+              maxNodes === p.maxNodes;
             return (
               <button
                 key={p.label}
@@ -170,6 +225,7 @@ export default function HpcEstimatorPanel({
                 onClick={() => {
                   setCoresPerNode(p.cores);
                   setRamPerNodeGb(p.ramGb);
+                  setMaxNodes(p.maxNodes);
                   setNetwork(p.net);
                 }}
                 className={`py-1 rounded border text-[10px] font-medium transition-colors ${
@@ -185,9 +241,11 @@ export default function HpcEstimatorPanel({
         </div>
 
         {/* Custom Node Specs */}
-        <div className="grid grid-cols-3 gap-1.5 tabular-nums">
+        <div className="grid grid-cols-2 gap-1.5 tabular-nums">
           <label>
-            <span className="text-[10px] text-slate-500">Cores/Node</span>
+            <span className="text-[10px] text-slate-500">
+              {estimate.isSingleMachine ? "Available Cores" : "Cores / Node"}
+            </span>
             <input
               type="number"
               min={1}
@@ -198,7 +256,9 @@ export default function HpcEstimatorPanel({
             />
           </label>
           <label>
-            <span className="text-[10px] text-slate-500">RAM (GB)</span>
+            <span className="text-[10px] text-slate-500">
+              {estimate.isSingleMachine ? "System RAM (GB)" : "RAM / Node (GB)"}
+            </span>
             <input
               type="number"
               min={1}
@@ -209,13 +269,25 @@ export default function HpcEstimatorPanel({
             />
           </label>
           <label>
-            <span className="text-[10px] text-slate-500">Network</span>
+            <span className="text-[10px] text-slate-500">Max Nodes (1 = PC)</span>
+            <input
+              type="number"
+              min={1}
+              max={512}
+              value={maxNodes}
+              onChange={(e) => setMaxNodes(Math.max(1, Number(e.target.value) || 1))}
+              className="w-full border border-slate-200 rounded p-1 mt-0.5 bg-white font-mono text-[11px]"
+            />
+          </label>
+          <label>
+            <span className="text-[10px] text-slate-500">Interconnect</span>
             <select
               value={network}
+              disabled={estimate.isSingleMachine}
               onChange={(e) => setNetwork(e.target.value as NetworkType)}
-              className="w-full border border-slate-200 rounded p-1 mt-0.5 bg-white text-[11px]"
+              className="w-full border border-slate-200 rounded p-1 mt-0.5 bg-white text-[11px] disabled:bg-slate-50 disabled:text-slate-400"
             >
-              <option value="ib">Local / IB</option>
+              <option value="ib">{estimate.isSingleMachine ? "Local (1 Node)" : "InfiniBand"}</option>
               <option value="ethernet">Ethernet</option>
             </select>
           </label>
@@ -223,17 +295,40 @@ export default function HpcEstimatorPanel({
 
         {/* Recommendation KPIs */}
         <div className="grid grid-cols-2 gap-1.5 tabular-nums">
-          <div className="p-2 rounded-md bg-blue-50/60 border border-blue-200/80">
-            <div className="text-[10px] text-blue-800 font-medium">Recommended</div>
-            <div className="font-mono font-bold text-slate-900 text-xs mt-0.5">
-              {estimate.recCores} cores ({estimate.recNodes}{" "}
-              {estimate.recNodes === 1 ? "node" : "nodes"})
+          <div
+            className={`p-2 rounded-md border ${
+              estimate.exceedsMaxRam
+                ? "bg-red-50/70 border-red-200"
+                : "bg-blue-50/60 border-blue-200/80"
+            }`}
+          >
+            <div
+              className={`text-[10px] font-medium ${
+                estimate.exceedsMaxRam ? "text-red-800" : "text-blue-800"
+              }`}
+            >
+              {estimate.isSingleMachine ? "Use on This Machine" : "Recommended"}
             </div>
-            <div className="text-[10px] text-slate-500">{estimate.bottleneck}</div>
+            <div className="font-mono font-bold text-slate-900 text-xs mt-0.5">
+              {estimate.isSingleMachine
+                ? `${estimate.recCores} / ${coresPerNode} cores`
+                : `${estimate.recCores} cores (${estimate.recNodes} ${estimate.recNodes === 1 ? "node" : "nodes"})`}
+            </div>
+            <div className="text-[10px] text-slate-500">
+              {estimate.exceedsMaxRam
+                ? "Exceeds RAM limit!"
+                : estimate.isCapped
+                  ? estimate.isSingleMachine
+                    ? "All cores utilized"
+                    : `Capped at ${maxNodes}N`
+                  : estimate.bottleneck}
+            </div>
           </div>
 
           <div className="p-2 rounded-md bg-slate-50 border border-slate-200/80">
-            <div className="text-[10px] text-slate-500 font-medium">Est. Wall Time</div>
+            <div className="text-[10px] text-slate-500 font-medium">
+              Est. Wall Time ({estimate.recCores}c)
+            </div>
             <div className="font-mono font-bold text-slate-900 text-xs mt-0.5">
               ~{formatDuration(estimate.fastSec)} – {formatDuration(estimate.slowSec)}
             </div>
@@ -244,11 +339,13 @@ export default function HpcEstimatorPanel({
         </div>
 
         <div className="text-[10px] text-slate-600 flex flex-wrap items-center justify-between gap-1 font-mono tabular-nums">
-          <span>{Math.round(estimate.particlesPerCore).toLocaleString()} ptcls/core</span>
+          <span title="Based on initial freestream particle estimate; steady Np may be 1.5–5× higher in shock layers">
+            {Math.round(estimate.particlesPerCore).toLocaleString()} init ptcls/core
+          </span>
           <span>·</span>
           <span>{Math.round(estimate.cellsPerCore).toLocaleString()} cells/core</span>
           <span>·</span>
-          <span>
+          <span className={estimate.exceedsMaxRam ? "text-red-600 font-semibold" : ""}>
             RAM{" "}
             {estimate.estRamGb >= 1
               ? `${estimate.estRamGb.toFixed(2)} GB`
@@ -256,11 +353,22 @@ export default function HpcEstimatorPanel({
           </span>
         </div>
 
-        {estimate.singleNodeBest && (
+        {estimate.exceedsMaxRam ? (
+          <p className="text-[10px] text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1 leading-snug">
+            Estimated RAM (~{estimate.estRamGb.toFixed(1)} GB) exceeds your{" "}
+            {estimate.totalAvailRamGb} GB limit. Reduce grid/PPC or switch to an HPC cluster.
+          </p>
+        ) : estimate.isCapped ? (
+          <p className="text-[10px] text-slate-600 bg-slate-50 border border-slate-200/80 rounded px-2 py-1 leading-snug">
+            {estimate.isSingleMachine
+              ? `Fits in RAM (${estimate.estRamGb.toFixed(1)} / ${ramPerNodeGb} GB). On an HPC cluster, this case scales up to ~${estimate.idealCores.toLocaleString()} cores (~${formatDuration(estimate.idealFastSec)}–${formatDuration(estimate.idealSlowSec)}).`
+              : `Ideal strong-scaling limit is ~${estimate.idealCores.toLocaleString()} cores (~${estimate.idealNodes}N, ~${formatDuration(estimate.idealFastSec)}–${formatDuration(estimate.idealSlowSec)}).`}
+          </p>
+        ) : estimate.singleNodeBest ? (
           <p className="text-[10px] text-slate-500 leading-snug">
             Fits on 1 node — adding extra nodes increases MPI communication overhead.
           </p>
-        )}
+        ) : null}
 
         {/* Dynamic Load Balance toggle */}
         <label

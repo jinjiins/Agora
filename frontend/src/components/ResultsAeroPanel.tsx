@@ -17,6 +17,7 @@ import {
   ParsedSurfDump,
   SurfColumnMapping,
   computeAeroSummary,
+  ScriptFreestream,
   parseScriptFreestream,
   detectSurfColumnMapping,
   exportSurfMetricsCsv,
@@ -160,9 +161,15 @@ function SurfaceColorPlot({
   );
 }
 
+// JavaScript strings hold about 536 million characters; longer files read back as empty text
+const MAX_TEXT_BYTES = 500 * 1024 * 1024;
+const READ_ERROR =
+  "The browser could not read this file. Text dumps over 500 MB exceed its limit.";
+
 export default function ResultsAeroPanel({ freestream }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const flowInputRef = useRef<HTMLInputElement>(null);
+  const scriptInputRef = useRef<HTMLInputElement>(null);
   const [viewMode, setViewMode] = useState<"surface" | "flow">("surface");
   const [dump, setDump] = useState<ParsedSurfDump | null>(null);
   const [flowDump, setFlowDump] = useState<ParsedFlowField | null>(null);
@@ -170,7 +177,12 @@ export default function ResultsAeroPanel({ freestream }: Props) {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [snapshotIdx, setSnapshotIdx] = useState(0);
   const [parseError, setParseError] = useState<string | null>(null);
-  const [scriptNote, setScriptNote] = useState<string | null>(null);
+  const [loadedScript, setLoadedScript] = useState<{
+    filename: string;
+    fs: ScriptFreestream;
+  } | null>(null);
+  const [scriptError, setScriptError] = useState<string | null>(null);
+  const [meanMolarMassGmol, setMeanMolarMassGmol] = useState<number>(28.96);
 
   const [inputs, setInputs] = useState<AeroInputs>(() => ({
     dim: freestream.dim,
@@ -202,7 +214,31 @@ export default function ResultsAeroPanel({ freestream }: Props) {
   const [xAxisMode, setXAxisMode] = useState<"x" | "theta">("x");
   const [plotMetric, setPlotMetric] = useState<"cp" | "heat">("cp");
 
-  const loadDumpText = (text: string, filename: string, axisymOverride?: boolean) => {
+  const applyScriptFreestream = (fs: ScriptFreestream, filename?: string) => {
+    setMeanMolarMassGmol(fs.meanMolarMassGmol);
+    if (filename) setLoadedScript({ filename, fs });
+    setScriptError(null);
+    setInputs((prev) => {
+      const next: AeroInputs = {
+        ...prev,
+        rhoKgM3: fs.rhoKgM3,
+        velocityMs: fs.velocityMs,
+        aoaDeg: fs.aoaDeg,
+        aoaPlane: fs.aoaPlane,
+        isAxisym: prev.dim === 2 && fs.isAxisym,
+      };
+      if (!activeSnapshot) return next;
+      const s = computeAeroSummary(activeSnapshot, mapping, next);
+      return { ...next, refArea: Number(s.autoRefAreaFrontal.toPrecision(5)) };
+    });
+  };
+
+  const loadDumpText = (
+    text: string,
+    filename: string,
+    axisymOverride?: boolean,
+    script?: { filename: string; fs: ScriptFreestream }
+  ) => {
     const parsed = parseSpartaSurfDump(text, filename);
     if (parsed.timesteps.length === 0) {
       setParseError("No valid SPARTA surface elements found. Expected `ITEM: SURFS` or a headered table.");
@@ -212,17 +248,26 @@ export default function ResultsAeroPanel({ freestream }: Props) {
     const lastIdx = parsed.timesteps.length - 1;
     const snap = parsed.timesteps[lastIdx];
     const autoMap = detectSurfColumnMapping(snap.columns, parsed.dim);
-    const nextAxisym = axisymOverride ?? (parsed.dim === 2 && freestream.isAxisym);
+    // Keep Tab 3 self-contained: use incoming or already-loaded in.sparta, else preserve current Tab 3 values
+    const activeScriptFs = script?.fs ?? loadedScript?.fs ?? null;
+    if (script) {
+      setLoadedScript(script);
+      setMeanMolarMassGmol(script.fs.meanMolarMassGmol);
+      setScriptError(null);
+    }
+    const nextAxisym =
+      axisymOverride ??
+      (parsed.dim === 2 && (activeScriptFs ? activeScriptFs.isAxisym : inputs.isAxisym));
 
     // Compute initial auto reference area from the geometry itself
     const tempInputs: AeroInputs = {
       ...inputs,
       dim: parsed.dim,
       isAxisym: nextAxisym,
-      rhoKgM3: freestream.rhoKgM3,
-      velocityMs: freestream.velocityMs,
-      aoaDeg: freestream.aoaDeg,
-      aoaPlane: freestream.aoaPlane,
+      rhoKgM3: activeScriptFs ? activeScriptFs.rhoKgM3 : inputs.rhoKgM3,
+      velocityMs: activeScriptFs ? activeScriptFs.velocityMs : inputs.velocityMs,
+      aoaDeg: activeScriptFs ? activeScriptFs.aoaDeg : inputs.aoaDeg,
+      aoaPlane: activeScriptFs ? activeScriptFs.aoaPlane : inputs.aoaPlane,
     };
     const previewSummary = computeAeroSummary(snap, autoMap, tempInputs);
 
@@ -252,12 +297,17 @@ export default function ResultsAeroPanel({ freestream }: Props) {
   const handleFlowFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_TEXT_BYTES) {
+      setFlowError(READ_ERROR);
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
         loadFlowText(reader.result, file.name);
       }
     };
+    reader.onerror = () => setFlowError(READ_ERROR);
     reader.readAsText(file);
   };
 
@@ -276,32 +326,38 @@ export default function ResultsAeroPanel({ freestream }: Props) {
     setIsDraggingFile(false);
     const files = Array.from(e.dataTransfer.files);
     if (files.length === 0) return;
-    for (const file of files) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result !== "string") return;
-        const text = reader.result;
-        if (text.includes("ITEM: CELLS")) {
-          loadFlowText(text, file.name);
-        } else if (text.includes("ITEM: SURFS") || file.name.toLowerCase().includes("surf")) {
-          loadDumpText(text, file.name);
-        } else if (text.includes("vstream") && text.includes("nrho")) {
-          const fs = parseScriptFreestream(text);
-          if (fs) {
-            setInputs((prev) => {
-              const next: AeroInputs = { ...prev, ...fs, isAxisym: prev.dim === 2 && fs.isAxisym };
-              if (!activeSnapshot) return next;
-              const s = computeAeroSummary(activeSnapshot, mapping, next);
-              return { ...next, refArea: Number(s.autoRefAreaFrontal.toPrecision(5)) };
-            });
-            setScriptNote(`Freestream from ${file.name}`);
-          }
-        } else {
-          loadDumpText(text, file.name);
-        }
-      };
-      reader.readAsText(file);
+    if (files.some((f) => f.size > MAX_TEXT_BYTES)) {
+      setFlowError(READ_ERROR);
+      return;
     }
+    // Read everything first: the freestream in in.sparta must be known before the
+    // surface file is normalised, whatever order the files arrive in.
+    Promise.all(files.map(async (file) => ({ name: file.name, text: await file.text() })))
+      .then((items) => {
+        const isFlow = (t: string) => t.slice(0, 4000).includes("ITEM: CELLS");
+        const isScript = (t: string) =>
+          !t.startsWith("ITEM:") && t.includes("vstream") && t.includes("nrho");
+        const script = items.find((it) => isScript(it.text));
+        const fs = script ? parseScriptFreestream(script.text) : null;
+        const surf = items.find((it) => !isFlow(it.text) && !isScript(it.text));
+        const flow = items.find((it) => isFlow(it.text));
+
+        if (script && !fs) {
+          setScriptError("Could not read vstream, nrho and mixture fractions from this file.");
+        }
+        if (surf) {
+          loadDumpText(
+            surf.text,
+            surf.name,
+            undefined,
+            script && fs ? { filename: script.name, fs } : undefined
+          );
+        } else if (script && fs) {
+          applyScriptFreestream(fs, script.name);
+        }
+        if (flow) loadFlowText(flow.text, flow.name);
+      })
+      .catch(() => setFlowError(READ_ERROR));
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -312,7 +368,7 @@ export default function ResultsAeroPanel({ freestream }: Props) {
     reader.readAsText(file);
   };
 
-  // The dump carries no freestream data: without this, a reload silently normalises with defaults.
+  // The dump carries no freestream data: reading in.sparta sets ρ, V, AoA, and molar mass (for Mach).
   const handleScriptChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -320,16 +376,10 @@ export default function ResultsAeroPanel({ freestream }: Props) {
     reader.onload = () => {
       const fs = parseScriptFreestream(String(reader.result));
       if (!fs) {
-        setScriptNote("Could not read vstream, nrho and mixture fractions from this file.");
+        setScriptError("Could not read vstream, nrho and mixture fractions from this file.");
         return;
       }
-      setInputs((prev) => {
-        const next: AeroInputs = { ...prev, ...fs, isAxisym: prev.dim === 2 && fs.isAxisym };
-        if (!activeSnapshot) return next;
-        const s = computeAeroSummary(activeSnapshot, mapping, next);
-        return { ...next, refArea: Number(s.autoRefAreaFrontal.toPrecision(5)) };
-      });
-      setScriptNote(`Freestream from ${file.name}`);
+      applyScriptFreestream(fs, file.name);
     };
     reader.readAsText(file);
   };
@@ -340,9 +390,9 @@ export default function ResultsAeroPanel({ freestream }: Props) {
     const sampleText = generateSampleSurfDump({
       dim: useDim,
       isAxisym: useAxisym,
-      rhoKgM3: freestream.rhoKgM3,
-      velocityMs: freestream.velocityMs,
-      radiusM: Math.max(freestream.charLengthM / 2, 0.1),
+      rhoKgM3: inputs.rhoKgM3,
+      velocityMs: inputs.velocityMs,
+      radiusM: Math.max(inputs.refLength / 2, 0.1),
     });
     const name =
       useDim === 3
@@ -352,17 +402,6 @@ export default function ResultsAeroPanel({ freestream }: Props) {
           : "sample_cyl_surf.2000.dat";
     loadDumpText(sampleText, name, useAxisym);
     if (fileInputRef.current) fileInputRef.current.value = "";
-  };
-
-  const handleSyncFreestream = () => {
-    setInputs((prev) => ({
-      ...prev,
-      rhoKgM3: freestream.rhoKgM3,
-      velocityMs: freestream.velocityMs,
-      aoaDeg: freestream.aoaDeg,
-      aoaPlane: freestream.aoaPlane,
-      isAxisym: prev.dim === 2 ? freestream.isAxisym : false,
-    }));
   };
 
   const activeSnapshot = dump?.timesteps[snapshotIdx] ?? null;
@@ -432,7 +471,7 @@ export default function ResultsAeroPanel({ freestream }: Props) {
 
   const bodyOverlayPoints = useMemo(() => {
     if (!summary) return undefined;
-    return summary.elements.map((e) => ({ x: e.cx, y: e.cy, z: e.cz }));
+    return summary.elements.map((e) => ({ x: e.cx, y: e.cy, z: e.cz, size: Math.sqrt(e.area) }));
   }, [summary]);
 
   return (
@@ -499,6 +538,46 @@ export default function ResultsAeroPanel({ freestream }: Props) {
           {flowError && <p className="text-[11px] text-red-600 font-medium">{flowError}</p>}
         </div>
 
+        {/* in.sparta Freestream Input (independent of Tab 1) */}
+        <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-sm space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-slate-800">Run Script (in.sparta)</span>
+            {loadedScript ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setLoadedScript(null);
+                  setScriptError(null);
+                  if (scriptInputRef.current) scriptInputRef.current.value = "";
+                }}
+                className="text-[10px] font-medium text-slate-500 hover:text-slate-800 underline"
+              >
+                Clear
+              </button>
+            ) : (
+              <span className="text-[10px] text-slate-500">ρ∞, V∞, AoA, M_mol</span>
+            )}
+          </div>
+          <input
+            ref={scriptInputRef}
+            type="file"
+            accept=".sparta,.in,.txt"
+            onChange={handleScriptChange}
+            className="block w-full text-xs"
+          />
+          {scriptError ? (
+            <p className="text-[11px] text-red-600 font-medium">{scriptError}</p>
+          ) : loadedScript ? (
+            <p className="text-[11px] text-emerald-700 font-medium">
+              Loaded {loadedScript.filename} (M_mol {loadedScript.fs.meanMolarMassGmol} g/mol)
+            </p>
+          ) : (
+            <p className="text-[11px] text-amber-700 leading-snug">
+              Optional: load the run&apos;s <code>in.sparta</code> to auto-set freestream &amp; Mach gas mass, or edit values below.
+            </p>
+          )}
+        </div>
+
         {/* Surface (surf.*.dat) Input */}
         <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-sm space-y-2">
           <div className="flex items-center justify-between">
@@ -512,20 +591,6 @@ export default function ResultsAeroPanel({ freestream }: Props) {
             onChange={handleFileChange}
             className="block w-full text-xs"
           />
-          {dump && (
-            <label className="block text-[11px] text-slate-600">
-              in.sparta used for this run (sets ρ, V, AoA)
-              <input
-                type="file"
-                accept=".sparta,.in,.txt"
-                onChange={handleScriptChange}
-                className="block w-full text-xs mt-0.5"
-              />
-              <span className={scriptNote ? "text-slate-500" : "text-amber-700"}>
-                {scriptNote ?? "Using Tab 1 values. Load the input file if they differ from this run."}
-              </span>
-            </label>
-          )}
           <div className="flex gap-1.5">
             <button
               type="button"
@@ -578,13 +643,9 @@ export default function ResultsAeroPanel({ freestream }: Props) {
         <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-sm space-y-2 tabular-nums">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-slate-800">Normalization Inputs</span>
-            <button
-              type="button"
-              onClick={handleSyncFreestream}
-              className="text-[11px] font-semibold text-blue-600 hover:underline"
-            >
-              Sync from Tab 1
-            </button>
+            <span className="text-[10px] text-slate-500 font-mono">
+              {loadedScript ? "from in.sparta" : "manual"}
+            </span>
           </div>
 
           <div className="grid grid-cols-3 gap-1">
@@ -656,6 +717,18 @@ export default function ResultsAeroPanel({ freestream }: Props) {
               {fmtSci(0.5 * inputs.rhoKgM3 * inputs.velocityMs * inputs.velocityMs, 3)} Pa
             </span>
           </div>
+
+          <label className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-slate-600">Gas Molar Mass M_mol (g/mol, for Mach)</span>
+            <input
+              type="number"
+              step={0.1}
+              min={1}
+              value={meanMolarMassGmol}
+              onChange={(e) => setMeanMolarMassGmol(Math.max(1, Number(e.target.value) || 28.96))}
+              className="w-20 border border-slate-200 rounded p-1 font-mono text-[11px] text-right"
+            />
+          </label>
 
           <div className="grid grid-cols-2 gap-2">
             <label>
@@ -954,7 +1027,7 @@ export default function ResultsAeroPanel({ freestream }: Props) {
               flow={flowDump}
               defaultPlane={inputs.dim === 3 && inputs.aoaPlane === "xz" ? "xz" : "xy"}
               bodyPoints={bodyOverlayPoints}
-              meanMolarMassGmol={freestream.meanMolarMassGmol ?? 28.96}
+              meanMolarMassGmol={meanMolarMassGmol}
               isAxisymHint={inputs.isAxisym}
             />
           ) : (

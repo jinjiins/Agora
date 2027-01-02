@@ -39,6 +39,7 @@ const CATEGORY_LABELS: Record<FeedbackItem["category"], string> = {
 function severityCardClass(sev: FeedbackItem["severity"]): string {
   if (sev === "error") return "border-red-200 bg-red-50/50";
   if (sev === "warn") return "border-amber-200 bg-amber-50/50";
+  if (sev === "info") return "border-slate-200 bg-slate-50/70";
   return "border-emerald-200 bg-emerald-50/30";
 }
 
@@ -48,6 +49,9 @@ function severityBadge(sev: FeedbackItem["severity"]): { text: string; cls: stri
   }
   if (sev === "warn") {
     return { text: "Check", cls: "bg-amber-100 text-amber-800 border-amber-200" };
+  }
+  if (sev === "info") {
+    return { text: "Reference", cls: "bg-slate-100 text-slate-700 border-slate-300" };
   }
   return { text: "Pass", cls: "bg-emerald-100 text-emerald-700 border-emerald-200" };
 }
@@ -549,15 +553,33 @@ export default function LogDashboard({ currentConfig, onApplyFeedback }: Props) 
                 </div>
               </div>
               {report?.combinedPatch && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    triggerApply(report.combinedPatch!, "All Feedback Suggestions", true)
-                  }
-                  className="px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 text-[11px] font-semibold shrink-0"
-                >
-                  Apply All &amp; View Config
-                </button>
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      triggerApply(report.combinedPatch!, "All Feedback Suggestions", true)
+                    }
+                    className={`px-2.5 py-1 rounded text-white text-[11px] font-semibold ${
+                      (report.combinedComputeMultiplier ?? 1) >= 3
+                        ? "bg-amber-600 hover:bg-amber-700"
+                        : "bg-emerald-600 hover:bg-emerald-700"
+                    }`}
+                  >
+                    Apply All
+                    {report.combinedComputeMultiplier !== null
+                      ? ` (~${
+                          report.combinedComputeMultiplier >= 10
+                            ? Math.round(report.combinedComputeMultiplier)
+                            : report.combinedComputeMultiplier.toFixed(1)
+                        }× compute)`
+                      : ""}
+                  </button>
+                  {(report.combinedComputeMultiplier ?? 1) >= 3 && (
+                    <span className="text-[10px] text-amber-700 font-medium">
+                      ⚠ Large runtime increase — review items individually first
+                    </span>
+                  )}
+                </div>
               )}
             </div>
 

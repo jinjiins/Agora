@@ -1146,12 +1146,15 @@ export default function HomePage() {
                     </div>
                   </div>
                   <div className="p-2 rounded-md bg-slate-50 border border-slate-200/80">
-                    <div className="text-[10px] text-slate-500 font-medium">Current Est. Particles</div>
+                    <div className="text-[10px] text-slate-500 font-medium">Est. Particles (Initial)</div>
                     <div className="font-mono font-semibold text-slate-900 text-xs mt-0.5">
                       {effectiveAtmo.est_particles.toLocaleString()}
                     </div>
                     <div className="text-[10px] text-slate-500">
                       ~{effectiveAtmo.est_ram_mb.toFixed(1)} MB · PPC {effectiveAtmo.ppc_finest.toFixed(1)}
+                    </div>
+                    <div className="text-[9px] text-slate-400 leading-tight mt-0.5">
+                      Shock compression raises steady Np ~1.5–5×
                     </div>
                   </div>
                 </div>
@@ -1505,6 +1508,28 @@ export default function HomePage() {
                   </div>
                 </div>
                 <SpartaScriptViewer script={scriptText} />
+                <div className="shrink-0 px-3 py-2 border-t border-slate-800 bg-slate-900/90 text-[10px] text-slate-400 flex items-center justify-between gap-2">
+                  <span>
+                    Needs <code className="text-slate-200">air.species</code>
+                    {sim.collideModel !== "none" && (
+                      <>
+                        {" "}&amp;{" "}
+                        <code className="text-slate-200">
+                          {sim.collideModel === "vhs" ? "air.vhs" : "air.vss"}
+                        </code>
+                      </>
+                    )}{" "}
+                    in run folder.
+                  </span>
+                  <a
+                    href="https://github.com/sparta/sparta/tree/master/data"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-400 hover:text-blue-300 underline whitespace-nowrap font-medium"
+                  >
+                    SPARTA data/ ↗
+                  </a>
+                </div>
               </div>
             </aside>
           </div>

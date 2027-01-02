@@ -29,6 +29,7 @@ export interface ScriptFreestream {
   velocityMs: number;
   aoaDeg: number;
   aoaPlane: AoaPlane;
+  meanMolarMassGmol: number;
 }
 
 const SCRIPT_MOLAR_MASS: Record<string, number> = {
@@ -65,6 +66,7 @@ export function parseScriptFreestream(text: string): ScriptFreestream | null {
     velocityMs: speed,
     aoaDeg: Number(((Math.atan2(zUp ? v[2] : v[1], v[0]) * 180) / Math.PI).toFixed(3)),
     aoaPlane: zUp ? "xz" : "xy",
+    meanMolarMassGmol: Number(mol.toFixed(3)),
   };
 }
 

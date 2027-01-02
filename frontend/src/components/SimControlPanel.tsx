@@ -488,23 +488,38 @@ export default function SimControlPanel({
           </div>
         )}
 
-        <div className="flex flex-wrap gap-3 pt-0.5">
-          <label className="flex items-center gap-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={sim.dumpGrid}
-              onChange={(e) => update({ dumpGrid: e.target.checked })}
-            />
-            <span>Flow field (flow.*.dat)</span>
-          </label>
-          <label className="flex items-center gap-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={sim.dumpSurf}
-              onChange={(e) => update({ dumpSurf: e.target.checked })}
-            />
-            <span>Surface flux (surf.*.dat)</span>
-          </label>
+        <div className="space-y-1.5 pt-0.5">
+          <div className="flex flex-wrap gap-3">
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sim.dumpGrid}
+                onChange={(e) => update({ dumpGrid: e.target.checked })}
+              />
+              <span>Flow field (flow.*.dat)</span>
+            </label>
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sim.dumpSurf}
+                onChange={(e) => update({ dumpSurf: e.target.checked })}
+              />
+              <span>Surface flux (surf.*.dat)</span>
+            </label>
+          </div>
+          {dim === 3 && sim.dumpGrid && (
+            <label
+              className="flex items-center gap-1.5 pl-4 cursor-pointer text-[11px] text-slate-600"
+              title="Dumps only cells near the symmetry mid-plane (region slice_mid + group gslice) so large 3D flow files stay small enough for the browser viewer."
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(sim.dumpGridSliceOnly)}
+                onChange={(e) => update({ dumpGridSliceOnly: e.target.checked })}
+              />
+              <span>3D center-slice only (keeps flow.*.dat small for viewer)</span>
+            </label>
+          )}
         </div>
       </div>
     </div>

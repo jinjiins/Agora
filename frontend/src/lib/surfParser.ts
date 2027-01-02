@@ -27,6 +27,8 @@ export interface SimConfig {
   sampleEvery: number;
   statsInterval: number;
   dumpGrid: boolean;
+  /** In 3D, dump only cells straddling the symmetry mid-plane to keep flow.*.dat small */
+  dumpGridSliceOnly?: boolean;
   dumpSurf: boolean;
 }
 
@@ -46,6 +48,7 @@ export const DEFAULT_SIM_CONFIG: SimConfig = {
   sampleEvery: 10,
   statsInterval: 100,
   dumpGrid: true,
+  dumpGridSliceOnly: false,
   dumpSurf: true,
 };
 
@@ -1274,11 +1277,33 @@ export function generateSpartaScript(params: {
       if (sim.dumpGrid) {
         const velCols = dim === 3 ? "u v w" : "u v";
         const coordCols = dim === 3 ? "xc yc zc" : "xc yc";
+        const use3dSlice = dim === 3 && Boolean(sim.dumpGridSliceOnly) && domainBox !== null;
+        if (use3dSlice && domainBox) {
+          const zUp = aoaPlane === "xz";
+          if (zUp) {
+            const y0 = domainBox.ymin <= 0 && domainBox.ymax >= 0 ? 0 : 0.5 * (domainBox.ymin + domainBox.ymax);
+            const halfT = Math.max(0.6 * ((domainBox.ymax - domainBox.ymin) / Math.max(ny, 1)), 1e-4);
+            lines.push(
+              `# 3D center-slice flow dump (X-Z plane at y = ${y0.toFixed(4)}) to keep file size small`,
+              `region              slice_mid block ${domainBox.xmin.toFixed(6)} ${domainBox.xmax.toFixed(6)} ${(y0 - halfT).toFixed(6)} ${(y0 + halfT).toFixed(6)} ${domainBox.zmin.toFixed(6)} ${domainBox.zmax.toFixed(6)}`,
+              "group               gslice grid region slice_mid center"
+            );
+          } else {
+            const z0 = domainBox.zmin <= 0 && domainBox.zmax >= 0 ? 0 : 0.5 * (domainBox.zmin + domainBox.zmax);
+            const halfT = Math.max(0.6 * ((domainBox.zmax - domainBox.zmin) / Math.max(effNz, 1)), 1e-4);
+            lines.push(
+              `# 3D center-slice flow dump (X-Y plane at z = ${z0.toFixed(4)}) to keep file size small`,
+              `region              slice_mid block ${domainBox.xmin.toFixed(6)} ${domainBox.xmax.toFixed(6)} ${domainBox.ymin.toFixed(6)} ${domainBox.ymax.toFixed(6)} ${(z0 - halfT).toFixed(6)} ${(z0 + halfT).toFixed(6)}`,
+              "group               gslice grid region slice_mid center"
+            );
+          }
+        }
+        const dumpGroup = use3dSlice ? "gslice" : "all";
         lines.push(
           `compute             cgrid grid all air n nrho ${velCols}`,
           "compute             ctherm thermal/grid all air temp press",
           `fix                 fgrid ave/grid all ${nevery} ${nrepeat} ${nfreq} c_cgrid[*] c_ctherm[*]`,
-          `dump                dgrid grid all ${nfreq} flow.*.dat id ${coordCols} f_fgrid[*]`
+          `dump                dgrid grid ${dumpGroup} ${nfreq} flow.*.dat id ${coordCols} f_fgrid[*]`
         );
       }
       if (sim.dumpSurf) {
