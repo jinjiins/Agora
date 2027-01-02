@@ -9,6 +9,7 @@ import AtmospherePanel, { AtmosphereOptions } from "@/components/AtmospherePanel
 import WallConditionPanel from "@/components/WallConditionPanel";
 import BoundaryBoxPanel from "@/components/BoundaryBoxPanel";
 import SimControlPanel from "@/components/SimControlPanel";
+import HpcEstimatorPanel from "@/components/HpcEstimatorPanel";
 import SpartaScriptViewer from "@/components/SpartaScriptViewer";
 import ResultsAeroPanel from "@/components/ResultsAeroPanel";
 import LogDashboard from "@/components/LogDashboard";
@@ -1204,6 +1205,17 @@ export default function HomePage() {
                   </p>
                 )}
               </div>
+
+              <HpcEstimatorPanel
+                dim={dim}
+                estCells={metrics.estTotalCells}
+                estParticles={effectiveAtmo.est_particles}
+                totalSteps={effectiveSim.transientSteps + effectiveSim.sampleSteps}
+                dynamicBalance={Boolean(sim.dynamicBalance)}
+                onToggleDynamicBalance={(enabled) =>
+                  setSim((prev) => ({ ...prev, dynamicBalance: enabled }))
+                }
+              />
             </aside>
           )}
 

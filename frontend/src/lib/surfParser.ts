@@ -19,6 +19,8 @@ export interface SimConfig {
   clipSurf: boolean;
   regionInside: RegionInsideMode;
   balanceGrid: boolean;
+  /** Optional periodic dynamic load balancing: fix fbal balance ... rcb part */
+  dynamicBalance?: boolean;
   autoSteps: boolean;
   transientSteps: number;
   sampleSteps: number;
@@ -37,6 +39,7 @@ export const DEFAULT_SIM_CONFIG: SimConfig = {
   clipSurf: false,
   regionInside: "any",
   balanceGrid: true,
+  dynamicBalance: false,
   autoSteps: true,
   transientSteps: 1000,
   sampleSteps: 2000,
@@ -1232,6 +1235,10 @@ export function generateSpartaScript(params: {
     }
 
     const statsInterval = Math.max(1, Math.round(sim.statsInterval || 100));
+    if (sim.dynamicBalance) {
+      const balEvery = Math.max(100, Math.min(1000, statsInterval * 5));
+      lines.push(`fix                 fbal balance ${balEvery} 1.1 rcb part`);
+    }
     lines.push(
       "",
       `timestep            ${atmo.rec_dt_s.toExponential(3)}`,
