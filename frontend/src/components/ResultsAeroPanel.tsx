@@ -17,11 +17,18 @@ import {
   ParsedSurfDump,
   SurfColumnMapping,
   computeAeroSummary,
+  parseScriptFreestream,
   detectSurfColumnMapping,
   exportSurfMetricsCsv,
   generateSampleSurfDump,
   parseSpartaSurfDump,
 } from "@/lib/surfResultsParser";
+import {
+  ParsedFlowField,
+  generateSampleFlowDump,
+  parseSpartaFlowDump,
+} from "@/lib/flowFieldParser";
+import FlowFieldViewer from "./FlowFieldViewer";
 
 export interface FreestreamSeed {
   dim: Dimension;
@@ -31,6 +38,7 @@ export interface FreestreamSeed {
   aoaDeg: number;
   aoaPlane: "xy" | "xz";
   charLengthM: number;
+  meanMolarMassGmol?: number;
 }
 
 interface Props {
@@ -65,10 +73,12 @@ function SurfaceColorPlot({
   summary,
   metric,
   zUp = false,
+  aoaDeg = 0,
 }: {
   summary: AeroSummary;
   metric: "cp" | "heat";
   zUp?: boolean;
+  aoaDeg?: number;
 }) {
   const { bounds, elements } = summary;
   const dx = Math.max(bounds.xmax - bounds.xmin, 1e-6);
@@ -101,12 +111,14 @@ function SurfaceColorPlot({
         viewBox={`0 0 ${svgW} ${svgH}`}
         className="w-full h-[240px] rounded border border-slate-200 bg-slate-50"
       >
-        {/* Freestream arrow indicator */}
-        <g opacity={0.55}>
-          <line x1={18} y1={24} x2={58} y2={24} stroke="#475569" strokeWidth={1.8} />
-          <polygon points="58,24 51,20 51,28" fill="#475569" />
-          <text x={18} y={16} fontSize={10} fill="#475569" fontFamily="sans-serif">
-            V∞ ({zUp ? "X-Z" : "X-Y"})
+        {/* Freestream arrow indicator (rotated by -aoaDeg since SVG Y points down) */}
+        <g opacity={0.6}>
+          <g transform={`rotate(${-aoaDeg} 38 26)`}>
+            <line x1={18} y1={26} x2={58} y2={26} stroke="#475569" strokeWidth={1.8} />
+            <polygon points="58,26 51,22 51,30" fill="#475569" />
+          </g>
+          <text x={14} y={14} fontSize={10} fill="#475569" fontFamily="sans-serif">
+            V∞ ({zUp ? "X-Z" : "X-Y"}{Math.abs(aoaDeg) > 1e-3 ? `, α=${aoaDeg}°` : ""})
           </text>
         </g>
 
@@ -150,9 +162,15 @@ function SurfaceColorPlot({
 
 export default function ResultsAeroPanel({ freestream }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const flowInputRef = useRef<HTMLInputElement>(null);
+  const [viewMode, setViewMode] = useState<"surface" | "flow">("surface");
   const [dump, setDump] = useState<ParsedSurfDump | null>(null);
+  const [flowDump, setFlowDump] = useState<ParsedFlowField | null>(null);
+  const [flowError, setFlowError] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [snapshotIdx, setSnapshotIdx] = useState(0);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [scriptNote, setScriptNote] = useState<string | null>(null);
 
   const [inputs, setInputs] = useState<AeroInputs>(() => ({
     dim: freestream.dim,
@@ -217,6 +235,73 @@ export default function ResultsAeroPanel({ freestream }: Props) {
       refLength: Number(previewSummary.autoRefLength.toPrecision(5)),
       refSpan: Number(previewSummary.autoRefSpan.toPrecision(5)),
     });
+    setViewMode("surface");
+  };
+
+  const loadFlowText = (text: string, filename: string) => {
+    const parsed = parseSpartaFlowDump(text, filename);
+    if (parsed.timesteps.length === 0) {
+      setFlowError("No valid SPARTA grid cells found. Expected `ITEM: CELLS` in flow.*.dat.");
+      return;
+    }
+    setFlowError(null);
+    setFlowDump(parsed);
+    setViewMode("flow");
+  };
+
+  const handleFlowFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        loadFlowText(reader.result, file.name);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleLoadSampleFlow = () => {
+    const useAxisym = inputs.dim === 2 && inputs.isAxisym;
+    const sampleText = generateSampleFlowDump(useAxisym);
+    loadFlowText(
+      sampleText,
+      useAxisym ? "sample_axisym_flow.2000.dat" : "sample_cyl_flow.2000.dat"
+    );
+    if (flowInputRef.current) flowInputRef.current.value = "";
+  };
+
+  const handleDropFile = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length === 0) return;
+    for (const file of files) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result !== "string") return;
+        const text = reader.result;
+        if (text.includes("ITEM: CELLS")) {
+          loadFlowText(text, file.name);
+        } else if (text.includes("ITEM: SURFS") || file.name.toLowerCase().includes("surf")) {
+          loadDumpText(text, file.name);
+        } else if (text.includes("vstream") && text.includes("nrho")) {
+          const fs = parseScriptFreestream(text);
+          if (fs) {
+            setInputs((prev) => {
+              const next: AeroInputs = { ...prev, ...fs, isAxisym: prev.dim === 2 && fs.isAxisym };
+              if (!activeSnapshot) return next;
+              const s = computeAeroSummary(activeSnapshot, mapping, next);
+              return { ...next, refArea: Number(s.autoRefAreaFrontal.toPrecision(5)) };
+            });
+            setScriptNote(`Freestream from ${file.name}`);
+          }
+        } else {
+          loadDumpText(text, file.name);
+        }
+      };
+      reader.readAsText(file);
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -224,6 +309,28 @@ export default function ResultsAeroPanel({ freestream }: Props) {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => loadDumpText(String(reader.result), file.name);
+    reader.readAsText(file);
+  };
+
+  // The dump carries no freestream data: without this, a reload silently normalises with defaults.
+  const handleScriptChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const fs = parseScriptFreestream(String(reader.result));
+      if (!fs) {
+        setScriptNote("Could not read vstream, nrho and mixture fractions from this file.");
+        return;
+      }
+      setInputs((prev) => {
+        const next: AeroInputs = { ...prev, ...fs, isAxisym: prev.dim === 2 && fs.isAxisym };
+        if (!activeSnapshot) return next;
+        const s = computeAeroSummary(activeSnapshot, mapping, next);
+        return { ...next, refArea: Number(s.autoRefAreaFrontal.toPrecision(5)) };
+      });
+      setScriptNote(`Freestream from ${file.name}`);
+    };
     reader.readAsText(file);
   };
 
@@ -323,17 +430,80 @@ export default function ResultsAeroPanel({ freestream }: Props) {
     </label>
   );
 
+  const bodyOverlayPoints = useMemo(() => {
+    if (!summary) return undefined;
+    return summary.elements.map((e) => ({ x: e.cx, y: e.cy, z: e.cz }));
+  }, [summary]);
+
   return (
-    <div className="h-full w-full flex overflow-hidden bg-slate-100/70">
+    <div
+      className="h-full w-full flex overflow-hidden bg-slate-100/70 relative"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDraggingFile) setIsDraggingFile(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setIsDraggingFile(false);
+      }}
+      onDrop={handleDropFile}
+    >
+      {isDraggingFile && (
+        <div className="absolute inset-0 z-30 bg-blue-600/15 backdrop-blur-[1px] border-2 border-dashed border-blue-500 flex items-center justify-center pointer-events-none">
+          <div className="px-5 py-3 rounded-xl bg-white shadow-lg border border-blue-200 text-sm font-semibold text-blue-700">
+            Drop flow.*.dat, surf.*.dat, or in.sparta here
+          </div>
+        </div>
+      )}
       {/* Left Settings Sidebar */}
       <aside className="w-[330px] xl:w-[360px] shrink-0 border-r border-slate-200 bg-slate-100/70 h-full overflow-y-auto p-3 space-y-2.5 text-xs">
         <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1">
-          1. Surface Dump Input
+          1. Flowfield &amp; Surface Inputs
         </div>
+        {/* Flowfield (flow.*.dat) Input */}
         <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-sm space-y-2">
           <div className="flex items-center justify-between">
-            <span className="font-semibold text-slate-800">Upload surf.*.dat</span>
-            <span className="text-[10px] text-slate-500">Processed locally</span>
+            <span className="font-semibold text-slate-800">Flowfield (flow.*.dat)</span>
+            <span className="text-[10px] text-slate-500">P, T, n, |V|, M</span>
+          </div>
+          <input
+            ref={flowInputRef}
+            type="file"
+            accept=".dat,.txt"
+            onChange={handleFlowFileChange}
+            className="block w-full text-xs"
+          />
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={handleLoadSampleFlow}
+              className="flex-1 py-1.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium text-[11px]"
+            >
+              Sample Flow (Bow Shock)
+            </button>
+            {flowDump && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFlowDump(null);
+                  setFlowError(null);
+                  if (flowInputRef.current) flowInputRef.current.value = "";
+                  if (summary) setViewMode("surface");
+                }}
+                className="px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-medium text-[11px]"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          {flowError && <p className="text-[11px] text-red-600 font-medium">{flowError}</p>}
+        </div>
+
+        {/* Surface (surf.*.dat) Input */}
+        <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-sm space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-slate-800">Surface (surf.*.dat)</span>
+            <span className="text-[10px] text-slate-500">C_D, C_L, Moments</span>
           </div>
           <input
             ref={fileInputRef}
@@ -342,6 +512,20 @@ export default function ResultsAeroPanel({ freestream }: Props) {
             onChange={handleFileChange}
             className="block w-full text-xs"
           />
+          {dump && (
+            <label className="block text-[11px] text-slate-600">
+              in.sparta used for this run (sets ρ, V, AoA)
+              <input
+                type="file"
+                accept=".sparta,.in,.txt"
+                onChange={handleScriptChange}
+                className="block w-full text-xs mt-0.5"
+              />
+              <span className={scriptNote ? "text-slate-500" : "text-amber-700"}>
+                {scriptNote ?? "Using Tab 1 values. Load the input file if they differ from this run."}
+              </span>
+            </label>
+          )}
           <div className="flex gap-1.5">
             <button
               type="button"
@@ -723,8 +907,89 @@ export default function ResultsAeroPanel({ freestream }: Props) {
 
       {/* Main Results Workspace */}
       <section className="flex-1 min-w-0 h-full overflow-y-auto p-4 space-y-4">
-        {!summary ? (
-          <div className="h-full flex items-center justify-center">
+        {/* Sub-view Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+          <div className="inline-flex rounded-lg bg-slate-200/80 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("flow")}
+              className={`px-3 py-1.5 rounded-md font-semibold transition-colors flex items-center gap-1.5 ${
+                viewMode === "flow"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <span>Flowfield Contour</span>
+              {flowDump && (
+                <span className="px-1.5 py-0.2 rounded-full bg-blue-100 text-blue-700 text-[10px] font-mono">
+                  {flowDump.timesteps[flowDump.timesteps.length - 1]?.numCells.toLocaleString()}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("surface")}
+              className={`px-3 py-1.5 rounded-md font-semibold transition-colors flex items-center gap-1.5 ${
+                viewMode === "surface"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <span>Surface &amp; Aero</span>
+              {summary && (
+                <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-mono">
+                  C_D {summary.cd.toFixed(2)}
+                </span>
+              )}
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-500">
+            Drag &amp; drop <code>flow.*.dat</code>, <code>surf.*.dat</code>, or <code>in.sparta</code> anywhere
+          </span>
+        </div>
+
+        {viewMode === "flow" ? (
+          flowDump ? (
+            <FlowFieldViewer
+              flow={flowDump}
+              defaultPlane={inputs.dim === 3 && inputs.aoaPlane === "xz" ? "xz" : "xy"}
+              bodyPoints={bodyOverlayPoints}
+              meanMolarMassGmol={freestream.meanMolarMassGmol ?? 28.96}
+              isAxisymHint={inputs.isAxisym}
+            />
+          ) : (
+            <div className="h-[calc(100%-56px)] flex items-center justify-center">
+              <div className="max-w-md text-center space-y-3 p-6 bg-white border border-slate-200 rounded-xl shadow-sm">
+                <div className="text-base font-bold text-slate-900">
+                  Macroscopic Flowfield Contour Viewer
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Upload or drop a SPARTA <code>flow.*.dat</code> grid dump to visualize{" "}
+                  <b>Pressure (P)</b>, <b>Temperature (T)</b>, <b>Number Density (n)</b>,{" "}
+                  <b>Velocity |V|</b>, <b>Mach (M)</b>, and <b>PPC</b> — including multi-level AMR grids,
+                  velocity vectors, axisymmetric mirroring, and 3D cross-section slices.
+                </p>
+                <div className="flex justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => flowInputRef.current?.click()}
+                    className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                  >
+                    Upload flow.*.dat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadSampleFlow}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                  >
+                    Sample Bow Shock
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
+        ) : !summary ? (
+          <div className="h-[calc(100%-56px)] flex items-center justify-center">
             <div className="max-w-md text-center p-6 bg-white border border-slate-200 rounded-xl shadow-sm space-y-3">
               <div className="text-base font-bold text-slate-900">
                 Aerodynamic &amp; Surface Heat-Flux Analysis
@@ -938,6 +1203,7 @@ export default function ResultsAeroPanel({ freestream }: Props) {
                   summary={summary}
                   metric={plotMetric}
                   zUp={inputs.dim === 3 && inputs.aoaPlane === "xz"}
+                  aoaDeg={inputs.isAxisym ? 0 : inputs.aoaDeg}
                 />
               </div>
             </div>

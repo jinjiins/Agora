@@ -38,6 +38,9 @@ const CANDIDATES = {
 } as const;
 const DEFAULT_MAX_CELLS = { 2: 2_000_000, 3: 5_000_000 } as const;
 
+/** Below this, Np and surface loads fluctuate by several percent from statistics alone. */
+const MIN_PARTICLES = 100_000;
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
 export interface GridErrorEstimate {
@@ -70,6 +73,8 @@ export interface RecommendedGrid {
   nz: number;
   refineRegions: BoxRegion[];
   estCells: number;
+  /** Target PPC that keeps the whole run above MIN_PARTICLES */
+  ppc: number;
   error: GridErrorEstimate;
   /** false when the cell cap prevents reaching the target error */
   meetsTarget: boolean;
@@ -101,11 +106,14 @@ export function computeRecommendedGrid(params: {
   const margin = dim === 3 ? Math.max(height, width, 1e-6) : bodyL;
   const trueMfp = params.mfpM > 0 ? params.mfpM : Infinity;
   const kn = trueMfp / bodyL;
-  // Beyond the calibrated range the grid must still resolve the body, not the MFP
-  const mfp = Math.min(trueMfp, RANGE.kn[1] * bodyL);
+  // At high Kn the grid must still resolve the body, not the MFP
+  const mfp = Math.min(trueMfp, 0.1 * bodyL);
   const near: BoxRegion = {
     level: 2,
-    xmin: Math.max(domainBox.xmin, b.xmin - 0.25 * margin),
+    // Axisymmetric: SPARTA places inflow particles uniformly in r inside a cell, which
+    // piles mass onto the axis when the inflow cells are coarse (nose pressure and heat
+    // flux up to 1.4x too high). Refine all the way to the inflow face.
+    xmin: isAxisym ? domainBox.xmin : Math.max(domainBox.xmin, b.xmin - 0.25 * margin),
     xmax: Math.min(domainBox.xmax, b.xmax + 0.1 * margin),
     ymin: isAxisym ? 0 : Math.max(domainBox.ymin, b.ymin - 0.35 * margin),
     ymax: Math.min(domainBox.ymax, b.ymax + 0.35 * margin),
@@ -140,7 +148,7 @@ export function computeRecommendedGrid(params: {
   };
 
   const all = CANDIDATES[dim].background.flatMap((s) =>
-    CANDIDATES[dim].refine.filter((r) => s / r >= 0.25 && s / r <= 2).map((r) =>
+    CANDIDATES[dim].refine.filter((r) => s / r >= 0.25 && s / r <= 2 && !(isAxisym && r === 1)).map((r) =>
       evaluate(s * mfp, r)
     )
   );
@@ -175,6 +183,7 @@ export function computeRecommendedGrid(params: {
     nz: dim === 3 ? Math.max(1, Math.ceil(lz / best.dxBg)) : 1,
     refineRegions: best.refine > 1 ? [{ ...near, cx: best.refine, cy: best.refine, cz: dim === 3 ? best.refine : 1 }] : [],
     estCells: Math.round(best.estCells),
+    ppc: Math.max(10, Math.ceil(MIN_PARTICLES / Math.max(best.estCells, 1))),
     error: best.error,
     meetsTarget,
     warnings,

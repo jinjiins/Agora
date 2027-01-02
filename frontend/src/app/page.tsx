@@ -126,6 +126,7 @@ export default function HomePage() {
 
   const [fnumMode, setFnumMode] = useState<FnumMode>("weight_volume");
   const [targetPpc, setTargetPpc] = useState(10);
+  const autoPpcRef = useRef(10);
   const [targetErrorPct, setTargetErrorPct] = useState(3);
   const [gridRec, setGridRec] = useState<RecommendedGrid | null>(null);
   const [gridRecStale, setGridRecStale] = useState(false);
@@ -152,8 +153,8 @@ export default function HomePage() {
   const showSymmetryAxis = dim === 2 && (boundary.ylo === "a" || boundary.ylo === "r");
 
   const validation = useMemo(
-    () => (surfData ? validateSurf(surfData) : null),
-    [surfData]
+    () => (surfData ? validateSurf(surfData, 1e-7, isAxisym) : null),
+    [surfData, isAxisym]
   );
 
   const metrics = useMemo(
@@ -231,6 +232,7 @@ export default function HomePage() {
         velocityMs,
         collideModel: sim.collideModel,
         createInitialParticles: sim.createInitialParticles,
+        wallTempK: wall.tempK,
         currentSim: {
           transientSteps: sim.transientSteps,
           sampleSteps: sim.sampleSteps,
@@ -245,6 +247,7 @@ export default function HomePage() {
       velocityMs,
       sim.collideModel,
       sim.createInitialParticles,
+      wall.tempK,
       sim.transientSteps,
       sim.sampleSteps,
       sim.sampleEvery,
@@ -480,13 +483,20 @@ export default function HomePage() {
     setNy(grid.ny);
     if (dim === 3) setNz(grid.nz);
     setRefineRegions(grid.refineRegions);
+    // Follow the recommendation unless the user typed a higher PPC
+    setTargetPpc(targetPpc === autoPpcRef.current ? grid.ppc : Math.max(targetPpc, grid.ppc));
+    autoPpcRef.current = grid.ppc;
     setGridRec(grid);
     setGridRecStale(false);
   };
 
   useEffect(() => {
     setGridRecStale(true);
-  }, [dim, isAxisym, velocityMs, atmoOptions.altitudeKm, atmoOptions.model, wall.tempK, wall.model, surfData]);
+  }, [dim, isAxisym, velocityMs, atmoOptions.altitudeKm, atmoOptions.model, wall.tempK, wall.model, surfData, targetErrorPct, transform.scale, transform.rotateDeg]);
+
+  useEffect(() => {
+    if (!domainBox) setGridRec(null);
+  }, [domainBox]);
 
   const handleAutoBox2D = () => {
     const raw = computeAutoDomainBox({
@@ -862,6 +872,7 @@ export default function HomePage() {
               aoaDeg: isAxisym ? 0 : aoaDeg,
               aoaPlane: dim === 3 ? aoaPlane : "xy",
               charLengthM: presetSizeM,
+              meanMolarMassGmol: effectiveAtmo.mean_molar_mass_g_mol,
             }}
           />
         </div>

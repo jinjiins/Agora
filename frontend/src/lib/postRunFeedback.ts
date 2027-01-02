@@ -389,7 +389,8 @@ function detectSeriesSteadyJS(
     return { mean: meanV, cvPct: null, driftPct: null, isSteady: false, steadyStep: null };
   }
 
-  const tailStart = Math.max(0, Math.min(n - 4, Math.floor(n * 0.8)));
+  // Last 40%: long enough for the slow, correlated fluctuation of small-particle runs
+  const tailStart = Math.max(0, Math.min(n - 4, Math.floor(n * 0.6)));
   const tail = vals.slice(tailStart);
   const refMean = tail.reduce((a, b) => a + b, 0) / tail.length;
   if (refMean <= 0) {
@@ -408,13 +409,20 @@ function detectSeriesSteadyJS(
   const h2Mean = h2.reduce((a, b) => a + b, 0) / Math.max(1, h2.length);
   const driftPct = ((h2Mean - h1Mean) / refMean) * 100.0;
 
-  const isSteady = refCvPct <= cvLimitPct && Math.abs(driftPct) <= driftLimitPct;
+  // Scatter alone is not a trend: more warm-up cannot remove it. Row-to-row noise gives
+  // the drift expected by chance; a ramp barely changes it, so real drift still fails.
+  let diff2 = 0;
+  for (let i = 1; i < tail.length; i++) diff2 += (tail[i] - tail[i - 1]) ** 2;
+  const noisePct = (Math.sqrt((0.5 * diff2) / Math.max(1, tail.length - 1)) / refMean) * 100.0;
+  const driftTol = Math.max(driftLimitPct, (6.0 * noisePct) / Math.sqrt(tail.length));
+  const isSteady = refCvPct <= cvLimitPct && Math.abs(driftPct) <= driftTol;
   if (!isSteady) {
     return { mean: refMean, cvPct: refCvPct, driftPct, isSteady: false, steadyStep: null };
   }
 
   const win = Math.max(3, Math.min(10, Math.floor(n / 10)));
   const winCvLimit = Math.max(cvLimitPct * 1.25, 2.5);
+  const meanTol = Math.min(0.15, Math.max(0.03, (2.0 * refCvPct) / 100.0));
   let steadyIdx = Math.max(0, n - win);
 
   for (let j = n - win; j >= 0; j--) {
@@ -429,7 +437,7 @@ function detectSeriesSteadyJS(
     const segStd = Math.sqrt(varSum / win);
     const meanErr = Math.abs(segMean - refMean) / refMean;
     const segCv = (segStd / refMean) * 100.0;
-    if (meanErr <= 0.03 && segCv <= winCvLimit) {
+    if (meanErr <= meanTol && segCv <= winCvLimit) {
       steadyIdx = j;
     } else {
       break;
@@ -521,8 +529,8 @@ export function parseSpartaLogText(content: string): ParsedLogResult {
     const res = detectSeriesSteadyJS(
       steps,
       allRows.map((r) => r[npCol]),
-      2.0,
-      3.0
+      5.0,
+      2.0
     );
     steadyNpMean = res.mean;
     steadyNpCv = res.cvPct;
@@ -901,7 +909,33 @@ export function analyzePostRunFeedback(params: {
         ? `${log.np_tail_drift_pct >= 0 ? "+" : ""}${log.np_tail_drift_pct.toFixed(2)}%`
         : "N/A";
 
-    if (!log.is_steady) {
+    // A small run that is already long past its warm-up fluctuates because it has few
+    // particles. Extending the warm-up would give the same verdict again.
+    const npMean = log.steady_np_mean ?? 0;
+    const fluctuationOnly =
+      npMean > 0 &&
+      npMean < 60_000 &&
+      cfgTrans > 0 &&
+      log.total_steps > cfgTrans * 3 &&
+      (log.steady_np_cv_pct ?? 0) < 5 &&
+      Math.abs(log.np_tail_drift_pct ?? 0) < 6 &&
+      (!log.is_steady || (log.est_steady_step ?? 0) > cfgTrans * 1.15);
+
+    if (fluctuationOnly) {
+      const nextPpc = Math.ceil((Math.max(config.targetPpc, 1) * 100_000) / npMean);
+      const patch: ConfigFeedbackPatch = { targetPpc: nextPpc };
+      mergePatch(patch);
+      items.push({
+        id: "steady-noisy",
+        category: "convergence",
+        severity: "warn",
+        title: "Too few particles to judge convergence",
+        summary: `Np fluctuates by ${cvStr} (drift ${driftStr}) with only ~${Math.round(npMean).toLocaleString()} particles, long after the warm-up (${cfgTrans.toLocaleString()} steps).`,
+        recommendation: `Raise Target PPC to ${nextPpc}. A longer warm-up will not reduce this fluctuation.`,
+        applyLabel: `Set Target PPC → ${nextPpc}`,
+        patch,
+      });
+    } else if (!log.is_steady) {
       const nextTrans = roundUpNice(Math.max(cfgTrans * 1.5, log.total_steps * 1.25, 1000));
       const nextStats = recommendedStats(nextTrans + config.sampleSteps);
       const patch: ConfigFeedbackPatch = { transientSteps: nextTrans, statsInterval: nextStats };
@@ -911,7 +945,7 @@ export function analyzePostRunFeedback(params: {
         category: "convergence",
         severity: "error",
         title: "Flow has not reached steady-state",
-        summary: `Last 20% Np CV is ${cvStr} (tail drift ${driftStr}) over ${log.total_steps.toLocaleString()} steps.`,
+        summary: `Last 40% Np CV is ${cvStr} (tail drift ${driftStr}) over ${log.total_steps.toLocaleString()} steps.`,
         recommendation: `Increase Transient Steps from ${cfgTrans.toLocaleString()} to ${nextTrans.toLocaleString()} before starting sampling.`,
         applyLabel: `Set Transient → ${nextTrans.toLocaleString()}`,
         patch,
@@ -956,7 +990,7 @@ export function analyzePostRunFeedback(params: {
         category: "convergence",
         severity: "ok",
         title: "Steady-state convergence looks good",
-        summary: `Np/Ncoll plateaued near step ${Math.round(log.est_steady_step ?? 0).toLocaleString()} (last 20% Np CV = ${cvStr}).`,
+        summary: `Np/Ncoll plateaued near step ${Math.round(log.est_steady_step ?? 0).toLocaleString()} (last 40% Np CV = ${cvStr}).`,
         recommendation: `Configured Transient Steps (${cfgTrans.toLocaleString()}) covers the warm-up phase cleanly.`,
       });
     }

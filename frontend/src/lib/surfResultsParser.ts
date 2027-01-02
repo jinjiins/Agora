@@ -23,6 +23,51 @@ export interface SurfColumnMapping {
   countCol: number | null;
 }
 
+export interface ScriptFreestream {
+  isAxisym: boolean;
+  rhoKgM3: number;
+  velocityMs: number;
+  aoaDeg: number;
+  aoaPlane: AoaPlane;
+}
+
+const SCRIPT_MOLAR_MASS: Record<string, number> = {
+  N2: 28.0134, O2: 31.9988, O: 15.9994, N: 14.0067, NO: 30.0061, Ar: 39.948, He: 4.0026, H: 1.00794,
+};
+
+/** Freestream state of the in.sparta that produced a dump, so results survive a page reload. */
+export function parseScriptFreestream(text: string): ScriptFreestream | null {
+  let v: [number, number, number] | null = null;
+  let nrho = 0;
+  let isAxisym = false;
+  const frac: Record<string, number> = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const p = raw.split("#")[0].trim().split(/\s+/);
+    if (p[0] === "boundary") isAxisym = (p[2] ?? "").startsWith("a");
+    const iv = p.indexOf("vstream");
+    if (p[0] === "mixture" && iv > 0) v = [Number(p[iv + 1]), Number(p[iv + 2]), Number(p[iv + 3])];
+    const jf = p.indexOf("frac");
+    if (p[0] === "mixture" && jf === 3) frac[p[2]] = Number(p[4]);
+    const ir = p.indexOf("nrho");
+    if (p[0] === "global" && ir > 0) nrho = Number(p[ir + 1]);
+  }
+  const names = Object.keys(frac);
+  if (!v || !v.every(Number.isFinite) || !(nrho > 0) || names.length === 0) return null;
+  if (names.some((n) => SCRIPT_MOLAR_MASS[n] === undefined)) return null;
+  const sum = names.reduce((s, n) => s + frac[n], 0);
+  const mol = names.reduce((s, n) => s + frac[n] * SCRIPT_MOLAR_MASS[n], 0) / sum;
+  const speed = Number(Math.hypot(...v).toFixed(2));
+  const zUp = Math.abs(v[2]) > Math.abs(v[1]);
+  if (!(speed > 0) || !(mol > 0)) return null;
+  return {
+    isAxisym,
+    rhoKgM3: (nrho * mol * 1e-3) / 6.02214076e23,
+    velocityMs: speed,
+    aoaDeg: Number(((Math.atan2(zUp ? v[2] : v[1], v[0]) * 180) / Math.PI).toFixed(3)),
+    aoaPlane: zUp ? "xz" : "xy",
+  };
+}
+
 export interface AeroInputs {
   dim: Dimension;
   isAxisym: boolean;
@@ -353,6 +398,7 @@ export function computeAeroSummary(
     let cy = 0;
     let cz = 0;
     let area = 0;
+    let areaX = 0;
 
     if (inputs.dim === 3 && iV1x >= 0 && iV2x >= 0 && iV3x >= 0 && iV1y >= 0 && iV2y >= 0 && iV3y >= 0 && iV1z >= 0 && iV2z >= 0 && iV3z >= 0) {
       const x1 = row[iV1x], y1 = row[iV1y], z1 = row[iV1z];
@@ -370,6 +416,7 @@ export function computeAeroSummary(
       const ny = e1z * e2x - e1x * e2z;
       const nz = e1x * e2y - e1y * e2x;
       area = 0.5 * Math.hypot(nx, ny, nz);
+      areaX = 0.5 * Math.abs(nx);
     } else if (iV1x >= 0 && iV1y >= 0 && iV2x >= 0 && iV2y >= 0) {
       const x1 = row[iV1x], y1 = row[iV1y];
       const x2 = row[iV2x], y2 = row[iV2y];
@@ -390,7 +437,7 @@ export function computeAeroSummary(
 
     if (iArea >= 0 && row[iArea] > 0) area = row[iArea];
 
-    return { row, id, cx, cy, cz, area };
+    return { row, id, cx, cy, cz, area, areaX };
   });
 
   if (!Number.isFinite(xmin)) {
@@ -519,9 +566,14 @@ export function computeAeroSummary(
   const rMax = Math.max(Math.abs(ymax), Math.abs(ymin), 1e-9);
 
   const autoRefAreaAxisym = Math.PI * rMax * rMax;
+  // Area projected along x: each ray crosses a convex body twice. Exact for convex bodies,
+  // an overestimate where parts shadow each other. Falls back to the bounding box.
+  const projectedX = 0.5 * rawElems.reduce((s, e) => s + e.areaX, 0) * sym;
   const autoRefAreaFrontal =
     inputs.dim === 3
-      ? dy * dz
+      ? projectedX > 0
+        ? Math.min(projectedX, dy * dz * sym)
+        : dy * dz * sym
       : inputs.isAxisym
         ? autoRefAreaAxisym
         : dy * sym;

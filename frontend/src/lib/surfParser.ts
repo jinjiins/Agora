@@ -177,7 +177,7 @@ export function parseSpartaSurf(content: string): SurfData {
   };
 }
 
-export function validateSurf(surf: SurfData, tol = 1e-7): SurfValidation {
+export function validateSurf(surf: SurfData, tol = 1e-7, isAxisym = false): SurfValidation {
   if (surf.dim === 2) {
     const degree: Record<number, number> = {};
     const zeroLengthLines: number[] = [];
@@ -194,7 +194,8 @@ export function validateSurf(surf: SurfData, tol = 1e-7): SurfValidation {
 
     const openPointIds = Object.keys(surf.points)
       .map(Number)
-      .filter((id) => degree[id] !== 2);
+      // A half profile may end on the symmetry axis
+      .filter((id) => degree[id] !== 2 && !(isAxisym && degree[id] === 1 && Math.abs(surf.points[id][1]) < 1e-6));
 
     return {
       openPointIds,
@@ -535,6 +536,7 @@ export function estimateStepRecommendation(params: {
   velocityMs: number;
   collideModel: CollideModel;
   createInitialParticles?: boolean;
+  wallTempK?: number;
   flowThroughMultiplier?: number;
   targetScatterPct?: number;
   currentSim: Pick<SimConfig, "transientSteps" | "sampleSteps" | "sampleEvery" | "statsInterval">;
@@ -546,6 +548,7 @@ export function estimateStepRecommendation(params: {
     velocityMs,
     collideModel,
     createInitialParticles = true,
+    wallTempK = 300,
     flowThroughMultiplier,
     targetScatterPct = 1.0,
     currentSim,
@@ -575,7 +578,14 @@ export function estimateStepRecommendation(params: {
     flowThroughMultiplier !== undefined && Number.isFinite(flowThroughMultiplier)
       ? Math.min(Math.max(flowThroughMultiplier, 0.5), 50)
       : autoMult;
-  const recTransientSteps = roundUpNiceSteps(targetFlowThroughs * stepsPerFlow);
+  // Rarefied flow: gas leaving the wall moves at the wall thermal speed (~430 m/s at 300 K)
+  // and needs far longer than a flow-through to fill the region ahead of the body.
+  const cWall = Math.sqrt((2.0 * 1.380649e-23 * Math.max(wallTempK, 1)) / meanMassKg);
+  const slowReach = Math.min(0.4 * domainLx, atmo.mfp_m > 0 ? 10 * atmo.mfp_m : Infinity);
+  const wallGasSteps = flowThroughMultiplier === undefined ? (1.5 * slowReach) / cWall / dt : 0;
+  const recTransientSteps = roundUpNiceSteps(
+    Math.max(targetFlowThroughs * stepsPerFlow, wallGasSteps)
+  );
 
   // 2. Particle decorrelation -> Sample Every (Nevery for grid sampling)
   const minFinestLen = Math.max(
@@ -615,7 +625,7 @@ export function estimateStepRecommendation(params: {
   const effPpc = Math.max(atmo.ppc_finest, 0.2);
   const reqIndepByScatter = Math.min(
     20000,
-    Math.max(10, Math.ceil(1.0 / (targetEps * targetEps * effPpc)))
+    Math.max(500, Math.ceil(1.0 / (targetEps * targetEps * effPpc)))
   );
   const reqIndepByFlow = Math.max(1, Math.ceil(stepsPerFlow / recSampleEvery));
   const recIndepSamples = Math.max(reqIndepByScatter, reqIndepByFlow);

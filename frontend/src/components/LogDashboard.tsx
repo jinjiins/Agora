@@ -383,7 +383,7 @@ export default function LogDashboard({ currentConfig, onApplyFeedback }: Props) 
                         logData.is_steady ? "text-emerald-700" : "text-red-600"
                       }`}
                     >
-                      Last 20% CV:{" "}
+                      Last 40% CV:{" "}
                       {logData.steady_np_cv_pct !== null
                         ? `${logData.steady_np_cv_pct.toFixed(2)}%`
                         : "N/A"}

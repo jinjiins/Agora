@@ -346,7 +346,8 @@ def _detect_series_steady(
         mean_v = float(sum(vals) / n) if n > 0 else None
         return mean_v, None, None, False, None
 
-    tail_start = max(0, min(n - 4, int(n * 0.8)))
+    # Last 40%: long enough for the slow, correlated fluctuation of small-particle runs
+    tail_start = max(0, min(n - 4, int(n * 0.6)))
     tail = vals[tail_start:]
     ref_mean = float(sum(tail) / len(tail))
     if ref_mean <= 0.0:
@@ -360,12 +361,18 @@ def _detect_series_steady(
     h2_mean = sum(tail[half:]) / max(1, len(tail) - half)
     drift_pct = ((h2_mean - h1_mean) / ref_mean) * 100.0
 
-    is_steady = (ref_cv_pct <= cv_limit_pct) and (abs(drift_pct) <= drift_limit_pct)
+    # Scatter alone is not a trend: more warm-up cannot remove it. Row-to-row noise gives
+    # the drift expected by chance; a ramp barely changes it, so real drift still fails.
+    diff2 = sum((b - a) ** 2 for a, b in zip(tail, tail[1:])) / max(1, len(tail) - 1)
+    noise_pct = math.sqrt(0.5 * diff2) / ref_mean * 100.0
+    drift_tol = max(drift_limit_pct, 6.0 * noise_pct / math.sqrt(len(tail)))
+    is_steady = (ref_cv_pct <= cv_limit_pct) and (abs(drift_pct) <= drift_tol)
     if not is_steady:
         return ref_mean, ref_cv_pct, drift_pct, False, None
 
     win = max(3, min(10, n // 10))
     win_cv_limit = max(cv_limit_pct * 1.25, 2.5)
+    mean_tol = min(0.15, max(0.03, 2.0 * ref_cv_pct / 100.0))
     steady_idx = max(0, n - win)
     for j in range(n - win, -1, -1):
         seg = vals[j : j + win]
@@ -373,7 +380,7 @@ def _detect_series_steady(
         seg_std = math.sqrt(sum((x - seg_mean) ** 2 for x in seg) / win)
         mean_err = abs(seg_mean - ref_mean) / ref_mean
         seg_cv = (seg_std / ref_mean) * 100.0
-        if mean_err <= 0.03 and seg_cv <= win_cv_limit:
+        if mean_err <= mean_tol and seg_cv <= win_cv_limit:
             steady_idx = j
         else:
             break
@@ -447,7 +454,7 @@ async def parse_sparta_log(file: UploadFile = File(...)):
     if np_col and total_rows >= 6:
         np_vals = [r[np_col] for r in all_rows]
         steady_np_mean, steady_np_cv, np_tail_drift, np_steady, np_step = _detect_series_steady(
-            steps, np_vals, cv_limit_pct=2.0, drift_limit_pct=3.0
+            steps, np_vals, cv_limit_pct=5.0, drift_limit_pct=2.0
         )
         is_steady = np_steady
         est_steady_step = np_step
